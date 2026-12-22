@@ -1,0 +1,74 @@
+# antimicroxd
+
+Gamepad to keyboard and mouse mapper for Linux without a graphical interface. It uses the profiles (`.amgp`) created by AntiMicroX, but it does not need Qt, X11 or Wayland. This makes it suitable for handhelds and other small devices.
+
+Dependencies: SDL2 (2.0.14 or newer recommended), pugixml, a C++17 compiler and the `uinput` kernel module.
+
+## Building
+
+    cmake -S daemon -B build-daemon
+    cmake --build build-daemon
+    sudo cmake --install build-daemon
+
+Add `-DWITH_TESTS=ON` to build the tests and run them with `ctest --test-dir build-daemon` (CMake 3.20+).
+
+The installation contains a list of controller mappings and an udev rule that gives the user of the active session access to `/dev/uinput`. The rule is applied after a reboot. The main application installs the same files, so if you package both you have to put them into a common package.
+
+## Usage
+
+Create the profile with AntiMicroX on any computer, copy it to the device and run:
+
+    antimicroxd profile.amgp
+
+| Task                                             | Command                                                                  |
+| ------------------------------------------------ | ------------------------------------------------------------------------ |
+| Show connected controllers                       | `antimicroxd --list`                                                     |
+| Check if everything in a profile is supported    | `antimicroxd --check profile.amgp`                                       |
+| See the generated events without sending them    | `antimicroxd --dry-run profile.amgp`                                     |
+| Different profiles for two controllers           | `antimicroxd -p first.amgp -c 1 -p second.amgp -c 2`                     |
+| Reload changed profiles                          | `pkill -HUP antimicroxd`                                                 |
+
+`antimicroxd --help` lists all options. Controllers can be connected and disconnected at any time.
+
+Profiles of "game controllers" need a controller mapping known by SDL. If yours is missing add it with `--mappings FILE` or the `SDL_GAMECONTROLLERCONFIG` environment variable.
+
+### systemd service
+
+    [Unit]
+    Description=Gamepad mapper
+
+    [Service]
+    ExecStart=/usr/bin/antimicroxd /etc/antimicroxd/profile.amgp
+    ExecReload=/bin/kill -HUP $MAINPID
+    Restart=on-failure
+
+    [Install]
+    WantedBy=multi-user.target
+
+## Differences to AntiMicroX
+
+Not supported:
+
+- editing of profiles
+- gyroscope and accelerometer mappings
+- haptic feedback of triggers
+- automatic profile switching depending on the active window
+- output through XTest, only uinput is used
+- joystick profiles of version 2 to 5, open and save them with AntiMicroX first
+
+Behaves differently:
+
+- Text entries are typed for the US keyboard layout. Characters outside of ASCII are skipped.
+- Spring mode uses the size of the first connected display, set `--screen` if it is wrong. The screen selected in the settings of AntiMicroX is ignored.
+- Relative spring mode moves the mouse relative to its position and does not know about the borders of the screen.
+- Native key codes that were stored while AntiMicroX used XTest could be mapped to wrong keys. Assign such keys again while AntiMicroX uses uinput.
+- Mouse smoothing is not available.
+
+## Source code
+
+- `profile` reads the XML file
+- `device` converts sticks, axes and D-pads to buttons and manages the sets
+- `button` runs the actions of a single button
+- `mouse` combines the movement of all buttons
+- `app` connects SDL with the devices, it is the only part that depends on SDL
+- `output` is the interface for generated events, implemented by `uinputoutput` and `traceoutput`

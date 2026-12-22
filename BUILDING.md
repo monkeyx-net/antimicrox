@@ -12,6 +12,7 @@ There is also more classical way of building using cmake described below:
   - [Build Options for CMake](#build-options-for-cmake)
   - [Universal Options](#universal-options)
   - [Linux Options](#linux-options)
+- [Building without Qt](#building-without-qt)
 - [Building DEB package](#building-deb-package)
 - [Building RPM package](#building-rpm-package)
 - [Building AppImage](#building-appimage)
@@ -166,6 +167,10 @@ Default: Not defined. (feature intended for packagers) Manually define version o
 
 ### Linux Options
 
+    -DBUILD_DAEMON
+
+Default: OFF. Build also `antimicroxd`, a mapper without graphical interface. Requires [pugixml](https://pugixml.org/). It can be built without Qt as well, see [Building without Qt](#building-without-qt).
+
     -DAPPDATA
 
 Default: ON. Build the project with AppData support.
@@ -196,6 +201,17 @@ On some systems, particularly if you do not have QtCreator installed, you may no
     printf '[Rules]\n*.debug=true\nqt.*.debug=false\n' > ~/.config/QtProject/qtlogging.ini
 
 Once this file is created and has the debug rules present, it should be picked up and applied automatically the next time you run cmake to create a build.
+
+## Building without Qt
+
+The `daemon` directory contains `antimicroxd`, a small Linux program which uses existing AntiMicroX profiles without any graphical interface. It needs only SDL2 and pugixml:
+
+    sudo apt install g++ cmake libsdl2-dev libpugixml-dev
+    cmake -S daemon -B build-daemon
+    cmake --build build-daemon
+    sudo cmake --install build-daemon
+
+More information: [daemon/README.md](daemon/README.md)
 
 ## Building DEB package
 

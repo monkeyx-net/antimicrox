@@ -69,6 +69,7 @@ if(UNIX)
     option(INSTALL_UINPUT_UDEV_RULES "Generate udev rules allowing users using uinput without root permissions." ON)
     option(WITH_XTEST "Compile with support for XTest.  XTest will be usable to simulate events." ON)
     option(APPDATA "Build project with AppData file support." ON)
+    option(BUILD_DAEMON "Build also antimicroxd, a mapper without GUI (Linux only)." OFF)
 endif(UNIX)
 
 if(WIN32)
@@ -795,6 +796,10 @@ if(WITH_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif(WITH_TESTS)
+
+if(BUILD_DAEMON)
+    add_subdirectory(daemon)
+endif(BUILD_DAEMON)
 
 # Install SDL database with linked License file
 if(UNIX)

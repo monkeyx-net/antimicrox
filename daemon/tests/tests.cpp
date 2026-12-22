@@ -1,0 +1,840 @@
+/* antimicrox Gamepad to KB+M event mapper
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+/* Runs profiles with simulated input and time and compares the generated events. */
+
+#include "app.h"
+#include "device.h"
+#include "keymap.h"
+#include "log.h"
+#include "process.h"
+
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <linux/input-event-codes.h>
+#include <sstream>
+#include <unistd.h>
+
+using namespace amx;
+
+namespace {
+
+int failures = 0;
+std::filesystem::path directory;
+
+void check(bool condition, const char *expression, int line)
+{
+    if (condition)
+        return;
+    failures++;
+    std::printf("  line %d: failed: %s\n", line, expression);
+}
+
+void checkEqual(const std::string &actual, const std::string &expected, int line)
+{
+    if (actual == expected)
+        return;
+    failures++;
+    std::printf("  line %d:\n    expected \"%s\"\n    received \"%s\"\n", line, expected.c_str(), actual.c_str());
+}
+
+#define CHECK(condition) check(condition, #condition, __LINE__)
+#define EXPECT(actual, expected) checkEqual(actual, expected, __LINE__)
+
+/** Records keys as "+30 -30" and sums up the movement. */
+class FakeOutput : public Output
+{
+  public:
+    void key(int code, bool pressed) override { add((pressed ? "+" : "-") + std::to_string(code)); }
+    void mouseButton(int button, bool pressed) override { add((pressed ? "+m" : "-m") + std::to_string(button)); }
+    void wheel(int x, int y) override { add("w" + std::to_string(x) + "," + std::to_string(y)); }
+    void moveRelative(int x, int y) override
+    {
+        movedX += x;
+        movedY += y;
+    }
+    void moveAbsolute(const double *x, const double *y) override
+    {
+        if (x)
+            positionX = *x;
+        if (y)
+            positionY = *y;
+    }
+    void execute(const std::string &, const std::string &arguments) override { add("run:" + arguments); }
+
+    std::string take()
+    {
+        std::string result;
+        result.swap(m_events);
+        return result;
+    }
+
+    int movedX = 0;
+    int movedY = 0;
+    double positionX = -9.0;
+    double positionY = -9.0;
+
+  private:
+    void add(const std::string &event) { m_events += (m_events.empty() ? "" : " ") + event; }
+    std::string m_events;
+};
+
+std::string writeProfile(const std::string &content, const std::string &name = "test.amgp")
+{
+    const std::filesystem::path path = directory / name;
+    std::ofstream(path) << content;
+    return path.string();
+}
+
+std::string slot(const std::string &mode, int code)
+{
+    return "<slot><code>" + std::to_string(code) + "</code><mode>" + mode + "</mode></slot>";
+}
+
+/** Qt key codes for letters are identical to ASCII */
+std::string key(char letter) { return slot("keyboard", letter); }
+
+std::string buttonXml(const std::string &slots, const std::string &options = "", int index = 1,
+                      const std::string &element = "button")
+{
+    return "<" + element + " index=\"" + std::to_string(index) + "\">" + options + "<slots>" + slots + "</slots></" +
+           element + ">";
+}
+
+std::string profileXml(const std::string &set1, const std::string &set2 = "", const std::string &header = "",
+                       const std::string &root = "gamecontroller")
+{
+    return "<?xml version=\"1.0\"?><" + root + " configversion=\"19\">" + header + "<sets><set index=\"1\">" + set1 +
+           "</set><set index=\"2\">" + set2 + "</set></sets></" + root + ">";
+}
+
+/** Device with simulated time. */
+struct Rig
+{
+    explicit Rig(const std::string &xml, const std::string &guid = "")
+        : context(output)
+        , device(std::make_unique<Device>(context, loadProfile(writeProfile(xml)), 0, guid))
+    {
+        context.now = 1000;
+    }
+
+    void wait(int milliseconds)
+    {
+        for (int i = 0; i < milliseconds; i++)
+        {
+            context.now++;
+            device->poll();
+            context.poll();
+        }
+    }
+
+    void stick(int x, int y)
+    {
+        device->axis(0, x);
+        device->axis(1, y);
+        device->flush();
+    }
+
+    std::string press(int button = 0)
+    {
+        device->button(button, true);
+        return output.take();
+    }
+    std::string release(int button = 0)
+    {
+        device->button(button, false);
+        return output.take();
+    }
+
+    std::string tap(int button = 0)
+    {
+        const std::string pressed = press(button);
+        return pressed + release(button);
+    }
+
+    FakeOutput output;
+    Context context;
+    std::unique_ptr<Device> device;
+};
+
+std::string plus(int code) { return "+" + std::to_string(code); }
+std::string minus(int code) { return "-" + std::to_string(code); }
+
+const std::string A_DOWN = plus(KEY_A), A_UP = minus(KEY_A);
+const std::string B_DOWN = plus(KEY_B), B_UP = minus(KEY_B);
+const std::string C_DOWN = plus(KEY_C), C_UP = minus(KEY_C);
+
+// ------------------------------------------------------------- key codes
+
+void testKeyMap()
+{
+    CHECK(profileKeyToEvdev('A') == KEY_A);
+    CHECK(profileKeyToEvdev(0x1000004) == KEY_ENTER);
+    CHECK(profileKeyToEvdev(0x1000013) == KEY_UP);
+    CHECK(profileKeyToEvdev(0x1000030) == KEY_F1);
+    CHECK(profileKeyToEvdev(0) == 0);
+
+    bool shift = false;
+    const std::string shifted = "ABZ!@#$%^&*()_+{}|:\"<>?~";
+    for (const char character : shifted)
+        CHECK(charToEvdev(character, shift) != 0 && shift);
+    CHECK(charToEvdev('?', shift) == KEY_SLASH);
+    CHECK(charToEvdev('z', shift) == KEY_Z && !shift);
+    CHECK(charToEvdev('\x80', shift) == 0);
+}
+
+void testArguments()
+{
+    const std::vector<std::string> arguments = splitArguments("a  'b c' \"d'e\"f \"\"");
+    CHECK(arguments == (std::vector<std::string>{"a", "b c", "d'ef", ""}));
+}
+
+// --------------------------------------------------------------- buttons
+
+void testSimpleButton()
+{
+    Rig rig(profileXml(buttonXml(key('A') + key('B') + slot("mousebutton", 1))));
+    EXPECT(rig.press(), A_DOWN + " " + B_DOWN + " +m1");
+    EXPECT(rig.release(), "-m1 " + B_UP + " " + A_UP);
+}
+
+void testSharedKey()
+{
+    Rig rig(profileXml(buttonXml(key('A')) + buttonXml(key('A'), "", 2)));
+    EXPECT(rig.press(0), A_DOWN);
+    EXPECT(rig.press(1), "");
+    EXPECT(rig.release(0), "");
+    EXPECT(rig.release(1), A_UP);
+}
+
+void testMix()
+{
+    const std::string mix = "<slot><slots>" + key('A') + key('B') + "</slots><mode>mix</mode></slot>";
+    Rig rig(profileXml(buttonXml(mix)));
+    EXPECT(rig.press(), A_DOWN + " " + B_DOWN);
+    EXPECT(rig.release(), B_UP + " " + A_UP);
+}
+
+void testToggle()
+{
+    Rig rig(profileXml(buttonXml(key('A'), "<toggle>true</toggle>")));
+    EXPECT(rig.press(), A_DOWN);
+    EXPECT(rig.release(), "");
+    EXPECT(rig.press(), "");
+    EXPECT(rig.release(), A_UP);
+    EXPECT(rig.press(), A_DOWN);
+}
+
+void testTurbo()
+{
+    Rig rig(profileXml(buttonXml(key('A'), "<useturbo>true</useturbo><turbointerval>100</turbointerval>")));
+    EXPECT(rig.press(), A_DOWN);
+    rig.wait(49);
+    EXPECT(rig.output.take(), "");
+    rig.wait(1);
+    EXPECT(rig.output.take(), A_UP);
+    rig.wait(50);
+    EXPECT(rig.output.take(), A_DOWN);
+    EXPECT(rig.release(), A_UP);
+    rig.wait(200);
+    EXPECT(rig.output.take(), "");
+}
+
+void testPause()
+{
+    Rig rig(profileXml(buttonXml(key('A') + slot("pause", 50) + key('B'))));
+    EXPECT(rig.press(), A_DOWN);
+    rig.wait(100); // default time of a key press
+    EXPECT(rig.output.take(), A_UP);
+    rig.wait(49);
+    EXPECT(rig.output.take(), "");
+    rig.wait(1);
+    EXPECT(rig.output.take(), B_DOWN);
+    EXPECT(rig.release(), B_UP);
+
+    // The macro has to finish even if the button is released immediately
+    rig.press();
+    EXPECT(rig.release(), "");
+    rig.wait(300);
+    EXPECT(rig.output.take(), A_UP + " " + B_DOWN + " " + B_UP);
+}
+
+void testKeyPressTime()
+{
+    Rig rig(profileXml(buttonXml(slot("keypress", 20) + key('A') + slot("pause", 10) + key('B')), "",
+                       "<keyPressTime>50</keyPressTime>"));
+    EXPECT(rig.press(), A_DOWN);
+    rig.wait(19);
+    EXPECT(rig.output.take(), "");
+    rig.wait(1);
+    EXPECT(rig.output.take(), A_UP);
+    rig.wait(10);
+    EXPECT(rig.output.take(), B_DOWN);
+}
+
+void testHold()
+{
+    Rig rig(profileXml(buttonXml(key('A') + slot("hold", 200) + key('B'))));
+    EXPECT(rig.press(), A_DOWN);
+    rig.wait(201);
+    EXPECT(rig.output.take(), A_UP + " " + B_DOWN);
+    EXPECT(rig.release(), B_UP);
+
+    EXPECT(rig.press(), A_DOWN);
+    rig.wait(100);
+    EXPECT(rig.release(), A_UP);
+    rig.wait(300);
+    EXPECT(rig.output.take(), "");
+}
+
+void testCycle()
+{
+    Rig rig(profileXml(buttonXml(key('A') + slot("cycle", 0) + key('B') + slot("cycle", 0) + key('C'),
+                                 "<cycleresetactive>true</cycleresetactive><cycleresetinterval>500</cycleresetinterval>")));
+    for (int i = 0; i < 2; i++)
+    {
+        EXPECT(rig.tap(), A_DOWN + A_UP);
+        EXPECT(rig.tap(), B_DOWN + B_UP);
+        EXPECT(rig.tap(), C_DOWN + C_UP);
+    }
+    EXPECT(rig.tap(), A_DOWN + A_UP);
+    rig.wait(500);
+    EXPECT(rig.tap(), A_DOWN + A_UP);
+}
+
+void testReleaseSlots()
+{
+    Rig rig(profileXml(buttonXml(key('A') + slot("release", 0) + key('B') + slot("release", 300) + key('C'))));
+    EXPECT(rig.press(), A_DOWN);
+    rig.wait(100);
+    EXPECT(rig.release().substr(0, A_UP.size() + B_DOWN.size() + 1), A_UP + " " + B_DOWN);
+    rig.wait(200);
+    EXPECT(rig.output.take(), B_UP);
+    rig.press();
+    rig.wait(300);
+    EXPECT(rig.release(), A_UP + " " + C_DOWN + " " + C_UP);
+}
+
+void testDelay()
+{
+    Rig rig(profileXml(buttonXml(key('A') + slot("delay", 100) + key('B'))));
+    EXPECT(rig.press(), A_DOWN);
+    rig.wait(101);
+    EXPECT(rig.output.take(), B_DOWN);
+    EXPECT(rig.release(), B_UP + " " + A_UP);
+}
+
+void testDistanceZones()
+{
+    const std::string slots = key('A') + slot("distance", 50) + key('B');
+    Rig rig(profileXml(buttonXml(buttonXml(slots, "", 2, "triggerbutton"),
+                                 "<deadZone>1000</deadZone><maxZone>31000</maxZone>", 5, "trigger")));
+    // triggerbutton must be a direct child of the trigger
+    CHECK(rig.output.take().empty());
+
+    const std::string trigger = "<trigger index=\"5\"><deadZone>1000</deadZone><maxZone>31000</maxZone>" +
+                                buttonXml(slots, "", 2, "triggerbutton") + "</trigger>";
+    Rig zones(profileXml(trigger));
+    zones.device->axis(4, 500);
+    EXPECT(zones.output.take(), "");
+    zones.device->axis(4, 5000);
+    EXPECT(zones.output.take(), A_DOWN);
+    zones.device->axis(4, 20000);
+    EXPECT(zones.output.take(), A_UP + " " + B_DOWN);
+    zones.device->axis(4, 25000);
+    EXPECT(zones.output.take(), "");
+    zones.device->axis(4, 5000);
+    EXPECT(zones.output.take(), B_UP + " " + A_DOWN);
+    zones.device->axis(4, 0);
+    EXPECT(zones.output.take(), A_UP);
+}
+
+void testTextAndExecute()
+{
+    const std::string script = writeProfile("", "script.sh");
+    Rig rig(profileXml(buttonXml("<slot><text>aB</text><mode>textentry</mode></slot><slot><path>" + script +
+                                 "</path><arguments>x y</arguments><mode>execute</mode></slot>")));
+    EXPECT(rig.press(), "run:x y");
+    rig.wait(20);
+    EXPECT(rig.output.take(),
+           A_DOWN + " " + A_UP + " " + plus(KEY_LEFTSHIFT) + " " + B_DOWN + " " + B_UP + " " + minus(KEY_LEFTSHIFT));
+}
+
+void testWheel()
+{
+    Rig rig(profileXml(buttonXml(slot("mousebutton", 5), "<wheelspeedy>10</wheelspeedy>")));
+    EXPECT(rig.press(), "w0,-1");
+    rig.wait(250);
+    EXPECT(rig.output.take(), "w0,-1 w0,-1");
+    rig.release();
+    rig.wait(250);
+    EXPECT(rig.output.take(), "");
+}
+
+// ------------------------------------------------------------------ sets
+
+std::string setSelect(int set, const std::string &condition)
+{
+    return "<setselect>" + std::to_string(set) + "</setselect><setselectcondition>" + condition + "</setselectcondition>";
+}
+
+void testSetChange()
+{
+    Rig oneWay(profileXml(buttonXml(key('A'), setSelect(2, "one-way")), buttonXml(key('B'))));
+    EXPECT(oneWay.press(), A_DOWN);
+    CHECK(oneWay.device->currentSet() == 0);
+    EXPECT(oneWay.release(), A_UP);
+    CHECK(oneWay.device->currentSet() == 1);
+    EXPECT(oneWay.tap(), B_DOWN + B_UP);
+    CHECK(oneWay.device->currentSet() == 1);
+
+    Rig twoWay(profileXml(buttonXml("", setSelect(2, "two-way"))));
+    twoWay.press();
+    twoWay.release();
+    CHECK(twoWay.device->currentSet() == 1);
+    twoWay.press();
+    twoWay.release();
+    CHECK(twoWay.device->currentSet() == 0);
+}
+
+void testWhileHeld()
+{
+    Rig rig(profileXml(buttonXml("", setSelect(2, "while-held")) + buttonXml(key('A'), "", 2), buttonXml(key('B'), "", 2)));
+    EXPECT(rig.press(1), A_DOWN);
+    // The pressed button changes its function together with the set
+    EXPECT(rig.press(0), A_UP + " " + B_DOWN);
+    CHECK(rig.device->currentSet() == 1);
+    EXPECT(rig.release(0), B_UP + " " + A_DOWN);
+    CHECK(rig.device->currentSet() == 0);
+    EXPECT(rig.release(1), A_UP);
+}
+
+void testSetChangeSlot()
+{
+    Rig rig(profileXml(buttonXml(slot("setchange", 1)), buttonXml(slot("setchange", 0))));
+    rig.press();
+    rig.release();
+    CHECK(rig.device->currentSet() == 1);
+    rig.press();
+    rig.release();
+    CHECK(rig.device->currentSet() == 0);
+}
+
+void testLoadProfileSlot()
+{
+    writeProfile(profileXml(""), "other.amgp");
+    Rig rig(profileXml(buttonXml(key('A') + "<slot><profile>other.amgp</profile><mode>loadprofile</mode></slot>")));
+    EXPECT(rig.press(), A_DOWN + " " + A_UP);
+    EXPECT(rig.device->takeProfileRequest(), (directory / "other.amgp").string());
+    EXPECT(rig.device->takeProfileRequest(), "");
+}
+
+// ------------------------------------------------- sticks, D-pads and axes
+
+std::string stickXml(const std::string &options = "", const std::string &modifier = "")
+{
+    std::string buttons;
+    const char letters[] = "WXDXSXAX"; // up, right, down, left; X for diagonals
+    for (int i = 0; i < 8; i++)
+        buttons += buttonXml(key(letters[i]), "", i + 1, "stickbutton");
+    return "<stick index=\"1\">" + options + buttons + modifier + "</stick>";
+}
+
+void testStick()
+{
+    Rig rig(profileXml(stickXml()));
+    rig.stick(5000, 5000);
+    EXPECT(rig.output.take(), "");
+    rig.stick(0, -20000);
+    EXPECT(rig.output.take(), plus(KEY_W));
+    rig.stick(15000, -15000);
+    EXPECT(rig.output.take(), plus(KEY_D));
+    rig.stick(20000, 0);
+    EXPECT(rig.output.take(), minus(KEY_W));
+    rig.stick(-20000, 1000);
+    EXPECT(rig.output.take(), minus(KEY_D) + " " + plus(KEY_A));
+    rig.stick(0, 0);
+    EXPECT(rig.output.take(), minus(KEY_A));
+}
+
+void testStickModes()
+{
+    Rig eightWay(profileXml(stickXml("<mode>eight-way</mode>")));
+    eightWay.stick(15000, -15000);
+    EXPECT(eightWay.output.take(), plus(KEY_X));
+
+    Rig fourWay(profileXml(stickXml("<mode>four-way</mode>")));
+    fourWay.stick(14000, -15000);
+    EXPECT(fourWay.output.take(), plus(KEY_W));
+    fourWay.stick(15000, -14000);
+    EXPECT(fourWay.output.take(), minus(KEY_W) + " " + plus(KEY_D));
+
+    Rig diagonal(profileXml(stickXml("<mode>diagonal</mode>")));
+    diagonal.stick(1000, -20000);
+    EXPECT(diagonal.output.take(), plus(KEY_X));
+}
+
+void testStickModifier()
+{
+    const std::string modifier = buttonXml(slot("keyboard", 0x1000020), "", 1, "stickmodifierbutton");
+    Rig rig(profileXml(stickXml("<modifierZone>25000</modifierZone>", modifier)));
+    rig.stick(0, -20000);
+    EXPECT(rig.output.take(), plus(KEY_W));
+    rig.stick(0, -30000);
+    EXPECT(rig.output.take(), plus(KEY_LEFTSHIFT));
+    rig.stick(0, 0);
+    EXPECT(rig.output.take(), minus(KEY_W) + " " + minus(KEY_LEFTSHIFT));
+}
+
+void testStickDelay()
+{
+    Rig rig(profileXml(stickXml("<stickDelay>50</stickDelay>")));
+    rig.stick(0, -20000);
+    rig.wait(49);
+    EXPECT(rig.output.take(), "");
+    rig.wait(1);
+    EXPECT(rig.output.take(), plus(KEY_W));
+    rig.stick(0, 0);
+    rig.stick(0, -20000);
+    rig.wait(100);
+    EXPECT(rig.output.take(), "");
+}
+
+void testCalibration()
+{
+    const std::string calibration = "<calibration device=\"0300abcd12\"><stick index=\"0\" offsetx=\"10000\" gainx=\"1\" "
+                                    "offsety=\"0\" gainy=\"1\"/></calibration>";
+    Rig rig(profileXml(stickXml(), "", calibration), "0300abcd");
+    rig.stick(-10000, 0);
+    EXPECT(rig.output.take(), "");
+    Rig other(profileXml(stickXml(), "", calibration), "0400");
+    other.stick(-10000, 0);
+    EXPECT(other.output.take(), plus(KEY_A));
+}
+
+void testControllerDPad()
+{
+    std::string buttons;
+    for (const auto &item : std::map<int, char>{{1, 'W'}, {2, 'D'}, {4, 'S'}, {8, 'A'}, {3, 'X'}})
+        buttons += buttonXml(key(item.second), "", item.first, "dpadbutton");
+    Rig rig(profileXml("<dpad index=\"1\">" + buttons + "</dpad>"));
+    EXPECT(rig.press(11), plus(KEY_W));
+    EXPECT(rig.press(14), plus(KEY_D));
+    EXPECT(rig.release(11), minus(KEY_W));
+    EXPECT(rig.release(14), minus(KEY_D));
+
+    Rig eightWay(profileXml("<dpad index=\"1\"><mode>eight-way</mode>" + buttons + "</dpad>"));
+    EXPECT(eightWay.press(11), plus(KEY_W));
+    EXPECT(eightWay.press(14), minus(KEY_W) + " " + plus(KEY_X));
+}
+
+void testJoystick()
+{
+    const std::string associations =
+        "<stickAxisAssociation index=\"1\" xAxis=\"1\" yAxis=\"2\"/><vdpadButtonAssociations index=\"1\">"
+        "<vdpadButtonAssociation axis=\"0\" button=\"5\" direction=\"1\"/>"
+        "<vdpadButtonAssociation axis=\"3\" button=\"1\" direction=\"2\"/></vdpadButtonAssociations>";
+    const std::string set = stickXml() + "<dpad index=\"1\">" + buttonXml(key('B'), "", 4, "dpadbutton") + "</dpad>" +
+                            "<vdpad index=\"1\">" + buttonXml(key('A'), "", 1, "dpadbutton") +
+                            buttonXml(key('C'), "", 2, "dpadbutton") + "</vdpad>" + "<axis index=\"4\">" +
+                            buttonXml(key('A'), "", 1, "axisbutton") + buttonXml(key('B'), "", 2, "axisbutton") + "</axis>" +
+                            "<axis index=\"5\">" + buttonXml(key('C'), "", 2, "axisbutton") + "</axis>";
+    Rig rig(profileXml(set, "", associations, "joystick"));
+    rig.stick(0, 20000);
+    EXPECT(rig.output.take(), plus(KEY_S));
+    rig.stick(0, 0);
+    rig.output.take();
+    rig.device->hat(0, 4);
+    rig.device->hat(0, 0);
+    EXPECT(rig.output.take(), B_DOWN + " " + B_UP);
+    EXPECT(rig.tap(4), A_DOWN + A_UP);
+    rig.device->axis(2, 30000);
+    rig.device->axis(2, 0);
+    EXPECT(rig.output.take(), C_DOWN + " " + C_UP);
+    rig.device->axis(3, -30000);
+    rig.device->axis(3, 30000);
+    rig.device->axis(3, 0);
+    EXPECT(rig.output.take(), A_DOWN + " " + A_UP + " " + B_DOWN + " " + B_UP);
+
+    // Trigger that rests at the negative end
+    rig.device->setInitialAxis(4, -32768);
+    rig.device->axis(4, -32000);
+    EXPECT(rig.output.take(), "");
+    rig.device->axis(4, 32767);
+    EXPECT(rig.output.take(), C_DOWN);
+}
+
+// ----------------------------------------------------------------- mouse
+
+std::string mouseStick(const std::string &options)
+{
+    std::string buttons;
+    for (int i = 0; i < 4; i++)
+    {
+        const int direction[] = {1, 4, 2, 3};
+        buttons += buttonXml(slot("mousemovement", direction[i]), options, 2 * i + 1, "stickbutton");
+    }
+    return "<stick index=\"1\">" + buttons + "</stick>";
+}
+
+void testMouseCursor()
+{
+    // 50 * 20 pixels per second at full speed
+    Rig rig(profileXml(mouseStick("<mouseacceleration>linear</mouseacceleration>")));
+    rig.stick(32767, 0);
+    rig.wait(1000);
+    CHECK(std::abs(rig.output.movedX - 1000) <= 10);
+    CHECK(rig.output.movedY == 0);
+    rig.stick(0, 0);
+    rig.output.movedX = 0;
+    rig.wait(100);
+    CHECK(rig.output.movedX == 0);
+
+    // Exactly half way between dead zone and maximum
+    rig.stick(0, -20000);
+    rig.wait(1000);
+    CHECK(std::abs(rig.output.movedY + 500) <= 10);
+}
+
+void testMousePrecisionIsKept()
+{
+    // Less than one pixel per step
+    Rig rig(profileXml(mouseStick("<mouseacceleration>linear</mouseacceleration><mousespeedx>5</mousespeedx>")));
+    rig.stick(20000, 0);
+    rig.wait(2000);
+    CHECK(std::abs(rig.output.movedX - 100) <= 2);
+}
+
+void testMouseSpeedModifier()
+{
+    Rig rig(profileXml(mouseStick("<mouseacceleration>linear</mouseacceleration>") + buttonXml(slot("mousespeedmod", 50))));
+    rig.press();
+    rig.stick(32767, 0);
+    rig.wait(1000);
+    CHECK(std::abs(rig.output.movedX - 500) <= 10);
+    rig.release();
+    rig.output.movedX = 0;
+    rig.wait(1000);
+    CHECK(std::abs(rig.output.movedX - 1000) <= 10);
+}
+
+void testMouseSpring()
+{
+    Rig rig(profileXml(mouseStick("<mousemode>spring</mousemode>")));
+    rig.stick(32767, 0);
+    rig.wait(10);
+    CHECK(std::fabs(rig.output.positionX - 1.0) < 0.01 && rig.output.positionY == 0.0);
+    rig.stick(-20000, 0);
+    rig.wait(10);
+    CHECK(std::fabs(rig.output.positionX + 0.5) < 0.01);
+    rig.stick(0, 0);
+    rig.wait(10);
+    CHECK(rig.output.positionX == 0.0);
+
+    Rig relative(
+        profileXml(mouseStick("<mousemode>spring</mousemode><relativespring>true</relativespring>"
+                              "<mousespringwidth>400</mousespringwidth><mousespringheight>400</mousespringheight>")));
+    relative.stick(32767, 0);
+    relative.wait(10);
+    CHECK(relative.output.movedX == 200);
+    relative.stick(0, 0);
+    relative.wait(10);
+    CHECK(relative.output.movedX == 0);
+}
+
+void testExtraAcceleration()
+{
+    const std::string options =
+        "<mouseacceleration>linear</mouseacceleration><extraacceleration>true</extraacceleration>"
+        "<accelerationmultiplier>4</accelerationmultiplier><accelextraduration>0.5</accelextraduration>";
+    Rig fast(profileXml(mouseStick(options)));
+    fast.stick(32000, 0);
+    fast.wait(100);
+    Rig slow(profileXml(mouseStick(options)));
+    for (int x = 8000; x <= 32000; x += 200)
+    {
+        slow.stick(x, 0);
+        slow.wait(10);
+    }
+    slow.output.movedX = 0;
+    slow.wait(100);
+    CHECK(std::abs(slow.output.movedX - 100) <= 5);
+    CHECK(fast.output.movedX > 2 * slow.output.movedX);
+    fast.wait(1000);
+    fast.output.movedX = 0;
+    fast.wait(100);
+    CHECK(std::abs(fast.output.movedX - 100) <= 5);
+}
+
+// -------------------------------------------------------------- profiles
+
+bool isRejected(const std::string &content)
+{
+    try
+    {
+        loadProfile(writeProfile(content));
+        return false;
+    } catch (const std::runtime_error &)
+    {
+        return true;
+    }
+}
+
+void testInvalidProfiles()
+{
+    CHECK(isRejected(""));
+    CHECK(isRejected("<gamecontroller>"));
+    CHECK(isRejected("<html></html>"));
+    CHECK(isRejected("<joystick configversion=\"5\"></joystick>"));
+    CHECK(!isRejected("<gamecontroller configversion=\"19\"></gamecontroller>"));
+
+    const Profile profile = loadProfile(writeProfile(
+        profileXml(buttonXml(slot("unknown", 1) + slot("mousebutton", 77)) + "<sensor index=\"1\"><a>" + key('A') +
+                   "</a></sensor>" + "<button index=\"-5\"/><stick index=\"1\"><deadZone>40000</deadZone></stick>")));
+    CHECK(profile.warnings.size() == 4);
+    CHECK(profile.sets[0].buttons.at(0).slots.empty());
+}
+
+void testReleaseOnExit()
+{
+    Rig rig(profileXml(buttonXml(key('A'), "<toggle>true</toggle>") + stickXml()));
+    rig.press();
+    rig.release();
+    rig.stick(0, -20000);
+    rig.output.take();
+    rig.device.reset();
+    EXPECT(rig.output.take(), A_UP + " " + minus(KEY_W));
+}
+
+// ------------------------------------------------------------------- SDL
+
+void testSdl()
+{
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+    Options options;
+    options.assignments.push_back({writeProfile(profileXml(buttonXml(key('A')) + stickXml())), ""});
+    FakeOutput output;
+    {
+        App app(options, output);
+        Millis now = 0;
+        app.update(now);
+        const int index = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, SDL_CONTROLLER_AXIS_MAX,
+                                                    SDL_CONTROLLER_BUTTON_MAX, 0);
+        if (index < 0)
+        {
+            std::printf("  skipped, no virtual joysticks: %s\n", SDL_GetError());
+            return;
+        }
+        app.update(++now);
+        CHECK(app.deviceCount() == 1);
+        SDL_Joystick *joystick = SDL_JoystickOpen(index);
+
+        SDL_JoystickSetVirtualButton(joystick, 0, 1);
+        app.update(++now);
+        EXPECT(output.take(), A_DOWN);
+        SDL_JoystickSetVirtualAxis(joystick, SDL_CONTROLLER_AXIS_LEFTY, -30000);
+        app.update(++now);
+        EXPECT(output.take(), plus(KEY_W));
+        app.reloadProfiles();
+        EXPECT(output.take(), A_UP + " " + minus(KEY_W));
+
+        SDL_JoystickSetVirtualButton(joystick, 0, 0);
+        app.update(++now);
+        SDL_JoystickSetVirtualButton(joystick, 0, 1);
+        app.update(++now);
+        EXPECT(output.take(), A_DOWN);
+
+        // All keys have to be released if the controller gets disconnected
+        SDL_JoystickClose(joystick);
+        SDL_JoystickDetachVirtual(index);
+        app.update(++now);
+        EXPECT(output.take(), A_UP);
+        CHECK(app.deviceCount() == 0);
+    }
+#else
+    std::printf("  skipped, SDL is too old\n");
+#endif
+}
+
+} // namespace
+
+int main()
+{
+    setLogLevel(LogLevel::Error);
+    directory = std::filesystem::temp_directory_path() / ("antimicroxd-tests-" + std::to_string(getpid()));
+    std::filesystem::create_directory(directory);
+
+#define TEST(name)                                                                                                          \
+    {                                                                                                                       \
+        #name, name                                                                                                         \
+    }
+    const std::vector<std::pair<const char *, std::function<void()>>> tests = {TEST(testKeyMap),
+                                                                               TEST(testArguments),
+                                                                               TEST(testSimpleButton),
+                                                                               TEST(testSharedKey),
+                                                                               TEST(testMix),
+                                                                               TEST(testToggle),
+                                                                               TEST(testTurbo),
+                                                                               TEST(testPause),
+                                                                               TEST(testKeyPressTime),
+                                                                               TEST(testHold),
+                                                                               TEST(testCycle),
+                                                                               TEST(testReleaseSlots),
+                                                                               TEST(testDelay),
+                                                                               TEST(testDistanceZones),
+                                                                               TEST(testTextAndExecute),
+                                                                               TEST(testWheel),
+                                                                               TEST(testSetChange),
+                                                                               TEST(testWhileHeld),
+                                                                               TEST(testSetChangeSlot),
+                                                                               TEST(testLoadProfileSlot),
+                                                                               TEST(testStick),
+                                                                               TEST(testStickModes),
+                                                                               TEST(testStickModifier),
+                                                                               TEST(testStickDelay),
+                                                                               TEST(testCalibration),
+                                                                               TEST(testControllerDPad),
+                                                                               TEST(testJoystick),
+                                                                               TEST(testMouseCursor),
+                                                                               TEST(testMousePrecisionIsKept),
+                                                                               TEST(testMouseSpeedModifier),
+                                                                               TEST(testMouseSpring),
+                                                                               TEST(testExtraAcceleration),
+                                                                               TEST(testInvalidProfiles),
+                                                                               TEST(testReleaseOnExit),
+                                                                               TEST(testSdl)};
+#undef TEST
+
+    for (const auto &test : tests)
+    {
+        std::printf("%s\n", test.first);
+        try
+        {
+            test.second();
+        } catch (const std::exception &error)
+        {
+            failures++;
+            std::printf("  unexpected exception: %s\n", error.what());
+        }
+    }
+
+    std::filesystem::remove_all(directory);
+    std::printf("%zu tests, %d failures\n", tests.size(), failures);
+    return failures == 0 ? 0 : 1;
+}

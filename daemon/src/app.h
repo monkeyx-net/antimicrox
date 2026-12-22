@@ -1,0 +1,101 @@
+/* antimicrox Gamepad to KB+M event mapper
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#include "context.h"
+#include "device.h"
+
+#include <SDL.h>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace amx {
+
+/** @brief Profile and the controller it is used for. */
+struct Assignment
+{
+    std::string profile;
+    /** Index (starting with 1), name or GUID, empty for all controllers */
+    std::string controller;
+};
+
+struct Options
+{
+    std::vector<Assignment> assignments;
+    int startSet = 0;
+    int pollRate = 10;
+    int mouseRate = 5;
+    int screenWidth = 0;
+    int screenHeight = 0;
+    std::string mappings;
+};
+
+struct ControllerInfo
+{
+    int index;
+    std::string name;
+    std::string guid;
+    bool gameController;
+};
+
+/** @brief Connects the controllers provided by SDL with the mapping devices. */
+class App
+{
+  public:
+    /** @throws std::runtime_error if SDL can not be used or a profile is invalid */
+    App(const Options &options, Output &output);
+    ~App();
+
+    App(const App &) = delete;
+    App &operator=(const App &) = delete;
+
+    /** @brief Processes all pending input and the resulting output. */
+    void update(Millis now);
+    /** @returns time in milliseconds until the next update */
+    int waitTime() const;
+
+    void reloadProfiles();
+    std::size_t deviceCount() const { return m_controllers.size(); }
+
+    static void initialize(const std::string &mappings);
+    static std::vector<ControllerInfo> listControllers();
+
+  private:
+    struct Controller
+    {
+        SDL_Joystick *joystick = nullptr;
+        SDL_GameController *gameController = nullptr;
+        std::string name;
+        std::string guid;
+        std::unique_ptr<Device> device;
+    };
+
+    void processEvents();
+    void addController(int index);
+    void removeController(SDL_JoystickID id);
+    /** @param path copied, it usually belongs to the profile that gets replaced */
+    bool setProfile(Controller &controller, std::string path, int startSet);
+    Device *find(SDL_JoystickID id, bool gameController);
+
+    Options m_options;
+    Context m_context;
+    std::map<SDL_JoystickID, Controller> m_controllers;
+};
+
+} // namespace amx

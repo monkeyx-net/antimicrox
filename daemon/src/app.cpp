@@ -1,0 +1,317 @@
+/* antimicrox Gamepad to KB+M event mapper
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "app.h"
+#include "log.h"
+
+#include <algorithm>
+#include <fstream>
+#include <glob.h>
+#include <stdexcept>
+
+namespace amx {
+
+namespace {
+
+/** Interval to look for new controllers while none is connected */
+const int IDLE_POLL_RATE = 250;
+
+std::string joystickGuid(SDL_JoystickGUID guid)
+{
+    char text[33];
+    SDL_JoystickGetGUIDString(guid, text, sizeof(text));
+    return text;
+}
+
+ControllerInfo describe(int index)
+{
+    const bool gameController = SDL_IsGameController(index) == SDL_TRUE;
+    const char *name = gameController ? SDL_GameControllerNameForIndex(index) : SDL_JoystickNameForIndex(index);
+    return {index + 1, name ? name : "Unknown controller", joystickGuid(SDL_JoystickGetDeviceGUID(index)), gameController};
+}
+
+bool matches(const Assignment &assignment, const ControllerInfo &info)
+{
+    return assignment.controller.empty() || assignment.controller == std::to_string(info.index) ||
+           assignment.controller == info.name || assignment.controller == info.guid;
+}
+
+/** @brief Reads the resolution of the first connected display, works without any display server. */
+bool detectScreenSize(int &width, int &height)
+{
+    glob_t files = {};
+    bool found = false;
+    if (::glob("/sys/class/drm/card*-*/modes", 0, nullptr, &files) == 0)
+    {
+        for (std::size_t i = 0; i < files.gl_pathc && !found; i++)
+        {
+            std::ifstream modes(files.gl_pathv[i]);
+            char separator = '\0';
+            found = (modes >> width >> separator >> height) && separator == 'x' && width > 0 && height > 0;
+        }
+    }
+    ::globfree(&files);
+    return found;
+}
+
+} // namespace
+
+void App::initialize(const std::string &mappings)
+{
+    SDL_SetMainReady();
+    SDL_SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+    SDL_SetHint("SDL_NO_SIGNAL_HANDLERS", "1");
+    if (SDL_Init(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0)
+        throw std::runtime_error("Could not initialize SDL: " + std::string(SDL_GetError()));
+
+    if (!mappings.empty() && SDL_GameControllerAddMappingsFromFile(mappings.c_str()) < 0)
+        logMessage(LogLevel::Warning, "Could not load controller mappings: " + std::string(SDL_GetError()));
+}
+
+std::vector<ControllerInfo> App::listControllers()
+{
+    std::vector<ControllerInfo> result;
+    SDL_JoystickUpdate();
+    for (int i = 0; i < SDL_NumJoysticks(); i++)
+        result.push_back(describe(i));
+    return result;
+}
+
+App::App(const Options &options, Output &output)
+    : m_options(options)
+    , m_context(output)
+{
+    // Report mistakes now and not when a controller is connected
+    for (const Assignment &assignment : m_options.assignments)
+    {
+        for (const std::string &warning : loadProfile(assignment.profile).warnings)
+            logMessage(LogLevel::Warning, assignment.profile + ": " + warning);
+    }
+
+    m_context.mouse.setRefreshInterval(m_options.mouseRate);
+    int width = m_options.screenWidth;
+    int height = m_options.screenHeight;
+    if ((width > 0 && height > 0) || detectScreenSize(width, height))
+        m_context.mouse.setScreenSize(width, height);
+
+    initialize(m_options.mappings);
+}
+
+App::~App()
+{
+    for (auto &item : m_controllers)
+    {
+        item.second.device.reset(); // releases all keys
+        if (item.second.gameController)
+            SDL_GameControllerClose(item.second.gameController);
+        else
+            SDL_JoystickClose(item.second.joystick);
+    }
+    SDL_Quit();
+}
+
+void App::addController(int index)
+{
+    const ControllerInfo info = describe(index);
+    if (info.name.compare(0, 11, "antimicrox ") == 0)
+        return; // own virtual device
+
+    const auto assignment = std::find_if(m_options.assignments.begin(), m_options.assignments.end(),
+                                         [&](const Assignment &candidate) { return matches(candidate, info); });
+    if (assignment == m_options.assignments.end())
+    {
+        logMessage(LogLevel::Info, "No profile for " + info.name);
+        return;
+    }
+
+    try
+    {
+        const bool wanted = loadProfile(assignment->profile).gameController;
+        if (wanted && !info.gameController)
+        {
+            logMessage(LogLevel::Error, assignment->profile +
+                                            " needs a controller with known mapping, but SDL has none for " + info.name +
+                                            " (GUID " + info.guid + "). Provide one with --mappings");
+            return;
+        }
+
+        Controller controller;
+        controller.name = info.name;
+        controller.guid = info.guid;
+        if (wanted)
+        {
+            controller.gameController = SDL_GameControllerOpen(index);
+            controller.joystick = SDL_GameControllerGetJoystick(controller.gameController);
+        } else
+        {
+            controller.joystick = SDL_JoystickOpen(index);
+        }
+        if (!controller.joystick)
+        {
+            logMessage(LogLevel::Error, "Could not open " + info.name + ": " + SDL_GetError());
+            return;
+        }
+
+        const SDL_JoystickID id = SDL_JoystickInstanceID(controller.joystick);
+        if (m_controllers.count(id) == 0 && setProfile(controller, assignment->profile, m_options.startSet))
+        {
+            m_controllers[id] = std::move(controller);
+            return;
+        }
+        // Closing only decreases the usage counter if it was already open
+        if (controller.gameController)
+            SDL_GameControllerClose(controller.gameController);
+        else
+            SDL_JoystickClose(controller.joystick);
+    } catch (const std::exception &error)
+    {
+        logMessage(LogLevel::Error, error.what());
+    }
+}
+
+bool App::setProfile(Controller &controller, std::string path, int startSet)
+{
+    try
+    {
+        Profile profile = loadProfile(path);
+        if (profile.gameController != (controller.gameController != nullptr))
+        {
+            logMessage(LogLevel::Error, path + " was created for a different type of controller");
+            return false;
+        }
+
+        controller.device.reset(); // release all keys first
+        controller.device = std::make_unique<Device>(m_context, std::move(profile), startSet, controller.guid);
+        if (!controller.gameController)
+        {
+            for (int i = 0; i < SDL_JoystickNumAxes(controller.joystick); i++)
+            {
+                Sint16 value = 0;
+                if (SDL_JoystickGetAxisInitialState(controller.joystick, i, &value))
+                    controller.device->setInitialAxis(i, value);
+            }
+        }
+        logMessage(LogLevel::Info, "Using " + path + " for " + controller.name);
+        return true;
+    } catch (const std::exception &error)
+    {
+        logMessage(LogLevel::Error, error.what());
+        return false;
+    }
+}
+
+void App::removeController(SDL_JoystickID id)
+{
+    const auto it = m_controllers.find(id);
+    if (it == m_controllers.end())
+        return;
+    logMessage(LogLevel::Info, "Disconnected " + it->second.name);
+    it->second.device.reset();
+    if (it->second.gameController)
+        SDL_GameControllerClose(it->second.gameController);
+    else
+        SDL_JoystickClose(it->second.joystick);
+    m_controllers.erase(it);
+}
+
+void App::reloadProfiles()
+{
+    for (auto &item : m_controllers)
+        setProfile(item.second, item.second.device->profile().path, item.second.device->currentSet());
+}
+
+/**
+ * SDL sends joystick events for opened game controllers as well.
+ * @returns nullptr if the event has to be ignored
+ */
+Device *App::find(SDL_JoystickID id, bool gameController)
+{
+    const auto it = m_controllers.find(id);
+    if (it == m_controllers.end() || (it->second.gameController != nullptr) != gameController)
+        return nullptr;
+    return it->second.device.get();
+}
+
+void App::processEvents()
+{
+    SDL_Event event;
+    while (SDL_PollEvent(&event))
+    {
+        switch (event.type)
+        {
+        case SDL_JOYDEVICEADDED:
+            addController(event.jdevice.which);
+            break;
+        case SDL_JOYDEVICEREMOVED:
+            removeController(event.jdevice.which);
+            break;
+        case SDL_CONTROLLERBUTTONDOWN:
+        case SDL_CONTROLLERBUTTONUP:
+            if (Device *device = find(event.cbutton.which, true))
+                device->button(event.cbutton.button, event.cbutton.state == SDL_PRESSED);
+            break;
+        case SDL_CONTROLLERAXISMOTION:
+            if (Device *device = find(event.caxis.which, true))
+                device->axis(event.caxis.axis, event.caxis.value);
+            break;
+        case SDL_JOYBUTTONDOWN:
+        case SDL_JOYBUTTONUP:
+            if (Device *device = find(event.jbutton.which, false))
+                device->button(event.jbutton.button, event.jbutton.state == SDL_PRESSED);
+            break;
+        case SDL_JOYAXISMOTION:
+            if (Device *device = find(event.jaxis.which, false))
+                device->axis(event.jaxis.axis, event.jaxis.value);
+            break;
+        case SDL_JOYHATMOTION:
+            if (Device *device = find(event.jhat.which, false))
+                device->hat(event.jhat.hat, event.jhat.value);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+void App::update(Millis now)
+{
+    m_context.now = now;
+    processEvents();
+    for (auto &item : m_controllers)
+    {
+        item.second.device->flush();
+        item.second.device->poll();
+        const std::string profile = item.second.device->takeProfileRequest();
+        if (!profile.empty())
+            setProfile(item.second, profile, 0);
+    }
+    m_context.poll();
+}
+
+int App::waitTime() const
+{
+    if (m_controllers.empty() && m_context.deadline() == NEVER)
+        return IDLE_POLL_RATE;
+
+    Millis next = m_context.deadline();
+    for (const auto &item : m_controllers)
+        next = std::min(next, item.second.device->deadline());
+    if (next == NEVER)
+        return m_options.pollRate;
+    return static_cast<int>(std::clamp<Millis>(next - m_context.now, 1, m_options.pollRate));
+}
+
+} // namespace amx
