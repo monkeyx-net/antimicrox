@@ -56,7 +56,6 @@ Layouts (`hold_state`, `push_state`, `overlay`...), `_hk` hotkeys, key repeat, m
 
 Not supported:
 
-- text input that is enabled by environment variables like `TEXTINPUTINTERACTIVE` or `TEXTINPUTPRESET`
 - `exclusive`, use `--grab`
 
 `mouse_wheel_up` scrolls down and `mouse_wheel_down` scrolls up. This is what gptokeyb2 does, so existing files keep their direction. `--startSet` and `--mouse-rate` have no effect for these files.
@@ -81,6 +80,34 @@ Settings in `~/.config/gptokeyb2.ini` override the ones of every file that follo
 - `--global-config FILE` uses another file and `--global-config none` ignores it. `--check FILE --game NAME` shows what is used.
 - Files that follow the rules of the first gptokeyb ignore the global file because their numbers have a different meaning. Move their content below the line `[controls]` to change this, options belong to `[config]`.
 - gptokeyb2 uses all but the first line of sections for other games by mistake, antimicroxd does not.
+
+### Text input
+
+`--text-input` or the variable `TEXTINPUTINTERACTIVE=Y` adds a text input to every gptokeyb file. Start + Down opens it, the text appears directly in the game:
+
+| Button | Function |
+|---|---|
+| Up, Down | Change the letter, hold to repeat |
+| L1, R1 | Jump 13 letters |
+| Right | Next letter |
+| Left, B | Remove the last letter, hold to repeat |
+| X | Capital or small letter |
+| Y | Space |
+| Start, A | Enter and close |
+| Select | Remove the text and close |
+
+`--text-preset TEXT` or `TEXTINPUTPRESET` types a fixed text with Start + Left and presses enter with Start + Right. `TEXTINPUTNOAUTOCAPITALS=Y`, `TEXTINPUTNUMBERSONLY=Y` and `TEXTINPUTADDEXTRASYMBOLS=Y` work as in gptokeyb. Start sends its normal key when it is released without a combination. A closes the text input as in the first gptokeyb, in gptokeyb2 it adds a letter.
+
+The buttons can be changed with a layout `[controls:text_input]`. Files can also use the following. `type_text`, `auto_capitals`, `jump_forward` and `jump_back` are additions which gptokeyb2 does not know:
+
+    [controls]
+    y = type_text "Player 1"     # types a text, works everywhere
+
+    [controls:names]
+    charset = extended
+    auto_capitals = true         # small letters after the first one, capital ones after a space
+    up = prev_letter repeat      # repeat works for all letter and word functions
+    r1 = jump_forward repeat     # 13 letters, also jump_back
 
 ### Virtual Xbox controller
 

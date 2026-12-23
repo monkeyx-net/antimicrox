@@ -835,10 +835,14 @@ void testHotkeyNames()
 struct GptkRig
 {
     explicit GptkRig(const std::string &content)
+        : GptkRig(loadGptkConfig(writeProfile(content, "test.gptk")))
+    {
+    }
+    explicit GptkRig(GptkConfig config)
         : context(output)
     {
         context.now = 1000;
-        device = std::make_unique<GptkDevice>(context, loadGptkConfig(writeProfile(content, "test.gptk")));
+        device = std::make_unique<GptkDevice>(context, std::move(config));
     }
 
     void wait(int milliseconds)
@@ -1184,6 +1188,71 @@ void testGptkGlobalFile()
     EXPECT(gptkGameName(".arm"), ".arm");
 }
 
+void testGptkTextInput()
+{
+    GptkEnvironment environment;
+    environment.textInput = true;
+    environment.textPreset = "Al-1 b";
+    const std::string file = writeProfile("start = enter\ndown = down\nleft = left\nup = up\n", "test.gptk");
+
+    // Start keeps its key as long as it is not used for a combination
+    GptkRig rig(loadGptkConfig(file, environment));
+    EXPECT(rig.typed(PadStart), "\n");
+    rig.device->button(PadStart, true);
+    EXPECT(rig.typed(PadLeft), "Al-1 b");
+    EXPECT(rig.typed(PadRight), "\n");
+    EXPECT(rig.typed(PadDown), "A");
+    EXPECT(rig.typed(PadDown), "");
+    rig.device->button(PadStart, false);
+    rig.wait(500);
+    EXPECT(rig.output.take(), "");
+
+    EXPECT(rig.typed(PadDown), "<B");
+    EXPECT(rig.typed(PadR1), "<O");
+    EXPECT(rig.typed(PadL1), "<B");
+    EXPECT(rig.typed(PadRight), "a");
+    EXPECT(rig.typed(PadY), " ");
+    EXPECT(rig.typed(PadRight), "A");
+    EXPECT(rig.typed(PadX), "<a");
+    EXPECT(rig.typed(PadB), "<");
+    EXPECT(rig.typed(PadBack), "<<<");
+
+    // Letters are repeated while the button is held and stop with the release
+    rig.device->button(PadStart, true);
+    EXPECT(rig.typed(PadDown), "A");
+    rig.device->button(PadStart, false);
+    rig.device->button(PadDown, true);
+    rig.wait(3000);
+    rig.device->button(PadDown, false);
+    rig.wait(100);
+    CHECK(rig.output.take().size() > 100);
+    rig.wait(2000);
+    EXPECT(rig.output.take(), "");
+    EXPECT(rig.typed(PadStart), "\n");
+
+    environment.textCapitals = false;
+    GptkRig lower(loadGptkConfig(file, environment));
+    lower.device->button(PadStart, true);
+    EXPECT(lower.typed(PadDown), "a");
+    lower.device->button(PadStart, false);
+    EXPECT(lower.typed(PadRight), "a");
+    EXPECT(lower.typed(PadA), "\n");
+
+    environment.textCharacters = "digits";
+    GptkRig digits(loadGptkConfig(file, environment));
+    digits.device->button(PadStart, true);
+    EXPECT(digits.typed(PadDown), "0");
+    digits.device->button(PadStart, false);
+    EXPECT(digits.typed(PadUp), "<9");
+
+    // Everything can be used in files as well
+    GptkRig own("[controls]\na = type_text \"Hi you\"\n");
+    EXPECT(own.typed(PadA), "Hi you");
+    const GptkConfig used =
+        loadGptkConfig(writeProfile("[controls]\nstart = hold_state x\n[controls:x]\na = b\n", "test.gptk"), environment);
+    CHECK(used.warnings.size() == 1 && used.states.count("text_input") == 0);
+}
+
 void testRumble()
 {
     RumbleMixer mixer;
@@ -1436,6 +1505,7 @@ int main()
                                                                                TEST(testGptkFiles),
                                                                                TEST(testPadLayouts),
                                                                                TEST(testGptkGlobalFile),
+                                                                               TEST(testGptkTextInput),
                                                                                TEST(testRumble),
                                                                                TEST(testWaitForInput),
                                                                                TEST(testSdlPads),

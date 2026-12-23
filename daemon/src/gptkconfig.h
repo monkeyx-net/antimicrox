@@ -67,10 +67,14 @@ struct GptkBinding
         HoldState,
         PushState,
         SetState,
+        /** Works in all layouts */
+        TypeText,
         AddLetter,
         RemoveLetter,
         NextLetter,
         PreviousLetter,
+        JumpForward,
+        JumpBack,
         NextWord,
         PreviousWord,
         UpperCase,
@@ -99,6 +103,8 @@ struct GptkBinding
     /** Send the key after the release and only if the input was not used as hotkey */
     bool afterRelease = false;
     std::string stateName;
+    /** Only for TypeText */
+    std::string text;
     const GptkState *state = nullptr;
 };
 
@@ -126,6 +132,8 @@ struct GptkState
     /** Names of the selected sets for text input */
     std::string characters;
     std::string words;
+    /** Start with a capital letter after a space and with a small one otherwise */
+    bool autoCapitals = false;
 };
 
 enum class GptkDeadZone
@@ -199,6 +207,14 @@ struct GptkEnvironment
     std::string globalFile;
     /** Sections like [config:NAME] are only used for this game */
     std::string game;
+
+    /** Start + Down opens the text input */
+    bool textInput = false;
+    /** Start + Left types this text, Start + Right presses enter */
+    std::string textPreset;
+    bool textCapitals = true;
+    /** Name of the characters for the text input */
+    std::string textCharacters = "extended";
 };
 
 /** @returns name of the program without suffixes like ".x86_64", same as in gptokeyb2 */

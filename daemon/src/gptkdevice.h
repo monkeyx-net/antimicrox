@@ -97,6 +97,9 @@ class GptkDevice : public Mapper
     void changeCase(bool upper);
     void replaceWord(int step);
     void type(char character);
+    void typeText(const std::string &text);
+    void addLetter();
+    static bool canRepeat(GptkBinding::Action action);
     void erase(std::size_t count);
 
     Context &m_context;
@@ -121,6 +124,7 @@ class GptkDevice : public Mapper
 
     const std::string *m_characters = nullptr;
     const std::vector<std::string> *m_words = nullptr;
+    bool m_autoCapitals = false;
     std::string m_text;
     std::size_t m_letter = 0;
     std::size_t m_word = 0;

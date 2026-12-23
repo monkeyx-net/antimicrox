@@ -47,6 +47,8 @@ const std::size_t MAX_STATES = 16;
 const std::size_t MAX_TEXT = 64;
 /** Some games check their keys only once per frame */
 const int KEY_HOLD_TIME = 16;
+/** Half of the alphabet */
+const int LETTER_JUMP = 13;
 
 /** @brief Maps the range from the dead zone to one to the range from zero to one. */
 double scaled(double value, double deadZone)
@@ -167,8 +169,12 @@ void GptkDevice::press(int input)
 
     if (binding->state || binding->action == Action::PopState)
         changeState(*binding, input);
+    else if (binding->action == Action::TypeText)
+        typeText(binding->text);
     else if (binding->action >= Action::AddLetter && isTextActive())
         handleText(binding->action);
+    if (binding->repeat && canRepeat(binding->action) && isTextActive())
+        m_repeats[static_cast<std::size_t>(input)] = m_context.now + m_config.repeatDelay;
 
     if (binding->target == GptkBinding::Target::None || binding->afterRelease)
         return;
@@ -296,6 +302,9 @@ void GptkDevice::changeState(const GptkBinding &binding, int input)
         m_stack.back() = binding.state;
         break;
     case Action::PushState:
+        // The button that opens the text input could be pressed twice
+        if (isTextActive() && m_stack.back() == binding.state)
+            return;
         if (m_stack.size() >= MAX_STATES)
         {
             logMessage(LogLevel::Warning, m_config.path + ": too many push_state without pop_state");
@@ -337,8 +346,10 @@ void GptkDevice::updateStates()
         if (!characters && !words)
         {
             if (!state->characters.empty())
+            {
                 characters = &m_config.characterSets.at(state->characters);
-            else if (!state->words.empty())
+                m_autoCapitals = state->autoCapitals;
+            } else if (!state->words.empty())
                 words = &m_config.wordSets.at(state->words);
         }
     }
@@ -478,6 +489,21 @@ void GptkDevice::poll()
     {
         if (m_repeats[i] > m_context.now)
             continue;
+        const Action action = m_bindings[i]->action;
+        if (canRepeat(action))
+        {
+            // Never faster than the letters can be typed, it would continue after the release otherwise
+            if (!isTextActive())
+                m_repeats[i] = NEVER;
+            else if (m_context.isTyping())
+                m_repeats[i] = m_context.now + 5;
+            else
+            {
+                handleText(action);
+                m_repeats[i] = m_context.now + m_config.repeatInterval;
+            }
+            continue;
+        }
         send(*m_bindings[i], false);
         send(*m_bindings[i], true);
         m_repeats[i] = m_context.now + m_config.repeatInterval;
@@ -619,6 +645,40 @@ void GptkDevice::replaceLetter(int step)
     type(m_text.back());
 }
 
+bool GptkDevice::canRepeat(Action action) { return action >= Action::AddLetter && action <= Action::PreviousWord; }
+
+void GptkDevice::addLetter()
+{
+    if (m_text.size() >= MAX_TEXT)
+        return;
+    if (m_autoCapitals && !m_text.empty())
+    {
+        const unsigned char last = static_cast<unsigned char>(m_text.back());
+        const std::size_t letter = last == ' ' ? m_characters->find('A') : m_characters->find('a');
+        if ((last == ' ' || std::isalpha(last)) && letter != std::string::npos)
+            m_letter = letter;
+    }
+    m_text += (*m_characters)[m_letter];
+    type(m_text.back());
+}
+
+void GptkDevice::typeText(const std::string &text)
+{
+    for (const char character : text)
+    {
+        if (isTextActive())
+        {
+            // It can be changed or removed like all other letters
+            if (m_text.size() >= MAX_TEXT)
+                return;
+            m_text += character;
+            if (m_characters && m_characters->find(character) != std::string::npos)
+                m_letter = m_characters->find(character);
+        }
+        type(character);
+    }
+}
+
 void GptkDevice::changeCase(bool upper)
 {
     if (m_text.empty())
@@ -663,14 +723,17 @@ void GptkDevice::handleText(GptkBinding::Action action)
     if (!m_characters)
         return;
 
+    const int jump = std::clamp(static_cast<int>(m_characters->size()) / 2, 1, LETTER_JUMP);
     switch (action)
     {
     case Action::AddLetter:
-        if (m_text.size() < MAX_TEXT)
-        {
-            m_text += (*m_characters)[m_letter];
-            type(m_text.back());
-        }
+        addLetter();
+        break;
+    case Action::JumpForward:
+        replaceLetter(jump);
+        break;
+    case Action::JumpBack:
+        replaceLetter(-jump);
         break;
     case Action::RemoveLetter:
         if (m_text.size() > 1)

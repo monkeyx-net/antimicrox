@@ -29,6 +29,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <getopt.h>
 #include <stdexcept>
 #include <unistd.h>
@@ -92,6 +93,8 @@ void printHelp()
               "                                is the program of --quit-program\n"
               "      --global-config FILE      Overrides settings of all gptokeyb2 files or none, default\n"
               "                                is ~/.config/gptokeyb2.ini\n"
+              "      --text-input              Start + Down opens a text input (only gptokeyb files)\n"
+              "      --text-preset TEXT        Start + Left types this text, Start + Right enter\n"
               "      --bundled-sdl             Use the SDL inside of this program instead of the one of\n"
               "                                the system, needs less memory\n"
               "      --screen WxH              Screen size used by the spring mouse mode\n"
@@ -128,6 +131,24 @@ std::string findGlobalConfig(const std::string &option)
     const char *home = std::getenv("HOME");
     const std::string path = std::string(home ? home : "") + "/.config/gptokeyb2.ini";
     return home && access(path.c_str(), R_OK) == 0 ? path : "";
+}
+
+/** @brief Reads the variables which are used by gptokeyb and gptokeyb2 for text input. */
+void readTextVariables(GptkEnvironment &environment)
+{
+    const auto isEnabled = [](const char *name) {
+        const char *value = std::getenv(name);
+        return value && *value != '\0' && std::strchr("YyTt1", *value);
+    };
+    environment.textInput = environment.textInput || isEnabled("TEXTINPUTINTERACTIVE");
+    environment.textCapitals = !isEnabled("TEXTINPUTNOAUTOCAPITALS");
+    if (isEnabled("TEXTINPUTNUMBERSONLY"))
+        environment.textCharacters = "digits";
+    else if (isEnabled("TEXTINPUTADDEXTRASYMBOLS"))
+        environment.textCharacters = "full";
+    const char *preset = std::getenv("TEXTINPUTPRESET");
+    if (preset && environment.textPreset.empty())
+        environment.textPreset = preset;
 }
 
 LogLevel parseLogLevel(const std::string &name)
@@ -217,7 +238,9 @@ int parseAndRun(int argc, char **argv)
         QuitHotkey,
         BundledSdl,
         Game,
-        GlobalConfig
+        GlobalConfig,
+        TextInput,
+        TextPreset
     };
     static const option LONG_OPTIONS[] = {{"profile", required_argument, nullptr, 'p'},
                                           {"profile-controller", required_argument, nullptr, 'c'},
@@ -228,6 +251,8 @@ int parseAndRun(int argc, char **argv)
                                           {"quit-program", required_argument, nullptr, 'q'},
                                           {"quit-hotkey", required_argument, nullptr, QuitHotkey},
                                           {"game", required_argument, nullptr, Game},
+                                          {"text-input", no_argument, nullptr, TextInput},
+                                          {"text-preset", required_argument, nullptr, TextPreset},
                                           {"global-config", required_argument, nullptr, GlobalConfig},
                                           {"bundled-sdl", no_argument, nullptr, BundledSdl},
                                           {"screen", required_argument, nullptr, Screen},
@@ -314,6 +339,12 @@ int parseAndRun(int argc, char **argv)
         case Game:
             options.gptk.game = optarg;
             break;
+        case TextInput:
+            options.gptk.textInput = true;
+            break;
+        case TextPreset:
+            options.gptk.textPreset = optarg;
+            break;
         case GlobalConfig:
             globalConfig = optarg;
             break;
@@ -334,6 +365,7 @@ int parseAndRun(int argc, char **argv)
     if (options.gptk.game.empty())
         options.gptk.game = gptkGameName(quitProgram);
     options.gptk.globalFile = findGlobalConfig(globalConfig);
+    readTextVariables(options.gptk);
     if (!checkedFile.empty())
         return checkProfile(checkedFile, options.gptk);
 

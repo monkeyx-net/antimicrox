@@ -59,6 +59,8 @@ class Context
 
     /** @brief Types the text in the background. */
     void typeText(const std::string &text);
+    /** @returns true if there are still keys that have to be typed */
+    bool isTyping() const { return !m_strokes.empty(); }
 
     /**
      * @brief Presses a key in the background after all previous texts and keys.

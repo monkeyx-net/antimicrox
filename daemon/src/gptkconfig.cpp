@@ -137,12 +137,13 @@ const std::map<std::string, int> MOUSE_BUTTONS = {
     {"mouse_left", 1}, {"mouse_middle", 2}, {"mouse_right", 3}, {"mouse_back", 8}, {"mouse_forward", 9}};
 
 const std::map<std::string, Action> ACTIONS = {
-    {"mouse_slow", Action::MouseSlow},       {"pop_state", Action::PopState},     {"hold_state", Action::HoldState},
-    {"push_state", Action::PushState},       {"set_state", Action::SetState},     {"add_letter", Action::AddLetter},
-    {"remove_letter", Action::RemoveLetter}, {"next_letter", Action::NextLetter}, {"prev_letter", Action::PreviousLetter},
-    {"next_word", Action::NextWord},         {"prev_word", Action::PreviousWord}, {"upper_case", Action::UpperCase},
-    {"lower_case", Action::LowerCase},       {"toggle_case", Action::ToggleCase}, {"finish_text", Action::FinishText},
-    {"cancel_text", Action::CancelText}};
+    {"mouse_slow", Action::MouseSlow},       {"pop_state", Action::PopState},       {"hold_state", Action::HoldState},
+    {"push_state", Action::PushState},       {"set_state", Action::SetState},       {"add_letter", Action::AddLetter},
+    {"remove_letter", Action::RemoveLetter}, {"next_letter", Action::NextLetter},   {"prev_letter", Action::PreviousLetter},
+    {"next_word", Action::NextWord},         {"prev_word", Action::PreviousWord},   {"upper_case", Action::UpperCase},
+    {"lower_case", Action::LowerCase},       {"toggle_case", Action::ToggleCase},   {"finish_text", Action::FinishText},
+    {"cancel_text", Action::CancelText},     {"jump_forward", Action::JumpForward}, {"jump_back", Action::JumpBack},
+    {"type_text", Action::TypeText}};
 
 const std::map<std::string, GptkDeadZone> DEAD_ZONES = {{"axial", GptkDeadZone::Axial},
                                                         {"radial", GptkDeadZone::Radial},
@@ -160,6 +161,12 @@ const char CLASSIC_DEFAULTS[] = "back=esc\nstart=enter\nguide=enter\n"
                                 "right_analog_up=end\nright_analog_down=home\n"
                                 "right_analog_left=left\nright_analog_right=right\n"
                                 "a_hk=enter\nb_hk=esc\nx_hk=c\ny_hk=a\nl1_hk=esc\nl2_hk=home\nr1_hk=enter\nr2_hk=end\n";
+
+const char TEXT_HOTKEY_STATE[] = "hk_start";
+const char TEXT_STATE[] = "text_input";
+const char TEXT_LAYOUT[] = "up=prev_letter repeat\ndown=next_letter repeat\nleft=remove_letter repeat\nright=add_letter\n"
+                           "a=finish_text\nb=remove_letter repeat\nx=toggle_case\ny=type_text \" \"\n"
+                           "l1=jump_back repeat\nr1=jump_forward repeat\nstart=finish_text\nback=cancel_text\n";
 
 struct Entry
 {
@@ -280,6 +287,12 @@ std::string readFile(const std::string &path)
     return content;
 }
 
+bool isTrue(const std::string &value)
+{
+    const std::string text = lower(value);
+    return text == "y" || text == "yes" || text == "true" || text == "on" || text == "1";
+}
+
 class Parser
 {
   public:
@@ -312,6 +325,8 @@ class Parser
         // The first gptokeyb has no global file and uses other units for the same options
         if (isFile && !m_config.classic && !environment.globalFile.empty())
             readGlobalFile(environment.globalFile);
+        if (environment.textInput || !environment.textPreset.empty())
+            addTextInput(environment);
         connectStates();
     }
 
@@ -323,7 +338,8 @@ class Parser
         return !entry.section.empty() || GROUPS.count(entry.name) > 0 || entry.name == "hotkey" || entry.name == "overlay" ||
                entry.name == "charset" || entry.name == "wordset" || entry.name == "controls" ||
                entry.name == "repeat_rate" || entry.name == "mouse_wheel_amount" || entry.name == "dpad_mouse_normalize" ||
-               startsWith(entry.name, "absolute_") || startsWith(lower(trim(entry.value)), PAD_PREFIX);
+               startsWith(entry.name, "absolute_") || startsWith(lower(trim(entry.value)), PAD_PREFIX) ||
+               startsWith(lower(trim(entry.value)), "type_text");
     }
 
     GptkState &mainState() { return m_config.states[MAIN_STATE]; }
@@ -569,6 +585,9 @@ class Parser
             }
             state.words = value;
             state.characters.clear();
+        } else if (name == "auto_capitals" && !options)
+        {
+            state.autoCapitals = isTrue(value);
         } else if (name == "exclusive")
         {
             if (value == "true")
@@ -689,14 +708,15 @@ class Parser
             }
 
             const auto action = ACTIONS.find(word);
+            const bool needsText = word == "type_text";
             const bool needsState = word == "hold_state" || word == "push_state" || word == "set_state";
-            if ((action != ACTIONS.end() && count > 1) || (needsState && i + 1 >= words.size()) ||
+            if ((action != ACTIONS.end() && count > 1) || ((needsState || needsText) && i + 1 >= words.size()) ||
                 (word == "arrow_keys" && count == 1))
             {
                 warnKey(name, word);
                 return;
             }
-            if (needsState)
+            if (needsState || needsText)
                 i++;
 
             bool changesMotion = true;
@@ -709,6 +729,8 @@ class Parser
                     binding.action = action->second;
                     if (needsState)
                         binding.stateName = stateKey(words[i]);
+                    if (needsText)
+                        binding.text = words[i];
                 } else if (word == "repeat")
                 {
                     binding.repeat = true;
@@ -853,6 +875,71 @@ class Parser
             m_config.keyDeadZoneX = m_config.mouseDeadZoneX = m_config.mouseDeadZoneY = value;
         if (y)
             m_config.keyDeadZoneY = value;
+    }
+
+    /** @brief Adds the layouts for text input which the older programs enable by environment variables. */
+    void addTextInput(const GptkEnvironment &environment)
+    {
+        for (const std::string &name : {std::string(MAIN_STATE), m_initial})
+        {
+            const auto state = m_config.states.find(name);
+            if (state == m_config.states.end())
+                continue;
+            GptkBinding &start = state->second.inputs[GptkStart];
+            if (start.stateName == TEXT_HOTKEY_STATE)
+                continue;
+            if (start.action != Action::None || start.target == Target::Pad || m_config.states.count(TEXT_HOTKEY_STATE) > 0)
+            {
+                warn("Text input is not available because Start has another function, add it to a layout instead");
+                return;
+            }
+        }
+        for (const std::string &name : {std::string(MAIN_STATE), m_initial})
+        {
+            const auto state = m_config.states.find(name);
+            if (state == m_config.states.end())
+                continue;
+            // Without a combination the original key is sent after the release
+            GptkBinding &start = state->second.inputs[GptkStart];
+            start.action = Action::HoldState;
+            start.stateName = TEXT_HOTKEY_STATE;
+            start.afterRelease = true;
+            start.repeat = false;
+        }
+
+        GptkState &hotkey = m_config.states[TEXT_HOTKEY_STATE];
+        overlay(hotkey, "parent");
+        if (!environment.textPreset.empty())
+        {
+            hotkey.inputs[GptkDPad + 2] = GptkBinding();
+            hotkey.inputs[GptkDPad + 2].action = Action::TypeText;
+            hotkey.inputs[GptkDPad + 2].text = environment.textPreset;
+            readStateEntry(hotkey, "right", {"enter"}, false);
+        }
+        if (!environment.textInput)
+            return;
+        readStateEntry(hotkey, "down", {"push_state", TEXT_STATE}, false);
+        if (m_config.states.count(TEXT_STATE) > 0)
+            return; // the file has its own layout
+
+        GptkState &text = m_config.states[TEXT_STATE];
+        text.wheelAmount = 1;
+        text.characters = environment.textCharacters;
+        text.autoCapitals = environment.textCapitals;
+        if (!environment.textCapitals)
+        {
+            // Small letters first
+            std::string &characters = m_config.characterSets[text.characters + " lower"];
+            characters = m_config.characterSets.at(text.characters);
+            for (char &character : characters)
+            {
+                const unsigned char letter = static_cast<unsigned char>(character);
+                character = static_cast<char>(std::isupper(letter) ? std::tolower(letter) : std::toupper(letter));
+            }
+            text.characters += " lower";
+        }
+        for (const Entry &entry : parseLines(TEXT_LAYOUT))
+            readStateEntry(text, entry.name, split(entry.value), false);
     }
 
     void connectStates()
