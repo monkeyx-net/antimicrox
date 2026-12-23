@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <dlfcn.h>
 #include <fstream>
 #include <glob.h>
 #include <sstream>
@@ -294,8 +295,10 @@ bool App::isOwnPad(int index)
         SDL_JoystickGetDeviceProductVersion(index) != PAD_VERSION)
         return false;
 
-#if SDL_VERSION_ATLEAST(2, 24, 0)
-    const char *path = SDL_JoystickPathForIndex(index);
+    // Available since SDL 2.24. Searching for it allows to use the same binary with older versions.
+    using PathForIndex = const char *(*)(int);
+    static const auto pathForIndex = reinterpret_cast<PathForIndex>(::dlsym(RTLD_DEFAULT, "SDL_JoystickPathForIndex"));
+    const char *path = pathForIndex ? pathForIndex(index) : nullptr;
     if (path)
     {
         bool complete = true;
@@ -309,7 +312,6 @@ bool App::isOwnPad(int index)
         if (complete)
             return false;
     }
-#endif
     // Old versions of SDL or the kernel do not provide the path, the next new one should be ours
     if (m_unknownPads == 0)
         return false;

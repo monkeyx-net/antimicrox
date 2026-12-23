@@ -14,6 +14,19 @@ Add `-DWITH_TESTS=ON` to build the tests and run them with `ctest --test-dir bui
 
 The installation contains a list of controller mappings and an udev rule that gives the user of the active session access to `/dev/uinput`. The rule is applied after a reboot. The main application installs the same files, so if you package both you have to put them into a common package.
 
+### ARM handhelds
+
+    daemon/package-arm.sh build-arm
+
+This creates `build-arm/antimicroxd-arm.tar.gz` with programs for 64-bit (`aarch64`) and 32-bit (`armhf`) systems on any x86_64 computer. They need glibc 2.17 and SDL 2.0.10 or newer, both are provided by the system of the device. Nothing has to be installed:
+
+    chmod +x antimicroxd.aarch64
+    ./antimicroxd.aarch64 --mappings gamecontrollerdb.txt --list
+
+- `uname -m` shows the type of the kernel. Some devices combine a 64-bit kernel with 32-bit programs, use `armhf` if the other one fails with "not found".
+- Most handheld systems already set `SDL_GAMECONTROLLERCONFIG` for their built-in controls or have their own mapping file, `--mappings` is not needed then.
+- `/dev/uinput` has to be accessible. Many handhelds run everything as root, otherwise use `sudo` or the udev rule.
+
 ## Usage
 
 Create the profile with AntiMicroX on any computer, copy it to the device and run:

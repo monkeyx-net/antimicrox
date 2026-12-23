@@ -91,7 +91,7 @@ add_library(antimicroxd_core STATIC
 )
 target_include_directories(antimicroxd_core PUBLIC src)
 target_compile_definitions(antimicroxd_core PUBLIC SDL_MAIN_HANDLED)
-target_link_libraries(antimicroxd_core PUBLIC ${DAEMON_SDL2} ${DAEMON_PUGIXML})
+target_link_libraries(antimicroxd_core PUBLIC ${DAEMON_SDL2} ${DAEMON_PUGIXML} ${CMAKE_DL_LIBS})
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
     target_link_libraries(antimicroxd_core PUBLIC stdc++fs)
 endif()
