@@ -17,7 +17,7 @@
 #pragma once
 
 #include "context.h"
-#include "device.h"
+#include "mapper.h"
 
 #include <SDL.h>
 #include <map>
@@ -97,7 +97,7 @@ class App
         SDL_GameController *gameController = nullptr;
         std::string name;
         std::string guid;
-        std::unique_ptr<Device> device;
+        std::unique_ptr<Mapper> device;
         /** SDL indexes of the buttons, empty if the hotkey is not available */
         std::vector<int> quitHotkey;
     };
@@ -109,7 +109,7 @@ class App
     void removeController(SDL_JoystickID id);
     /** @param path copied, it usually belongs to the profile that gets replaced */
     bool setProfile(Controller &controller, std::string path, int startSet);
-    Device *find(SDL_JoystickID id, bool gameController);
+    Mapper *find(SDL_JoystickID id, bool gameController);
 
     Options m_options;
     Context m_context;

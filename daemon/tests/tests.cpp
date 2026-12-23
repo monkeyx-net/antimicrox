@@ -18,6 +18,7 @@
 
 #include "app.h"
 #include "device.h"
+#include "gptkdevice.h"
 #include "grab.h"
 #include "keymap.h"
 #include "log.h"
@@ -784,6 +785,251 @@ void testHotkeyNames()
     }
 }
 
+// ------------------------------------------------------------- gptokeyb
+
+struct GptkRig
+{
+    explicit GptkRig(const std::string &content)
+        : context(output)
+    {
+        context.now = 1000;
+        device = std::make_unique<GptkDevice>(context, loadGptkConfig(writeProfile(content, "test.gptk")));
+    }
+
+    void wait(int milliseconds)
+    {
+        for (int i = 0; i < milliseconds; i++)
+        {
+            context.now++;
+            device->flush();
+            device->poll();
+            context.poll();
+        }
+    }
+
+    std::string set(int button, bool pressed)
+    {
+        device->button(button, pressed);
+        device->flush();
+        return output.take();
+    }
+    std::string press(int button) { return set(button, true); }
+    std::string release(int button) { return set(button, false); }
+    std::string tap(int button)
+    {
+        const std::string pressed = press(button);
+        const std::string released = release(button);
+        return pressed + (pressed.empty() || released.empty() ? "" : " ") + released;
+    }
+    /** @returns the characters that were typed, "<" for backspace */
+    std::string typed(int button)
+    {
+        device->button(button, true);
+        device->button(button, false);
+        wait(2000);
+        std::stringstream events(output.take());
+        std::string result;
+        std::string event;
+        bool shift = false;
+        while (events >> event)
+        {
+            const int code = std::abs(std::atoi(event.c_str()));
+            if (code == KEY_LEFTSHIFT)
+                shift = event[0] == '+';
+            else if (event[0] == '+')
+                result += code == KEY_BACKSPACE ? '<' : findCharacter(code, shift);
+        }
+        return result;
+    }
+    std::string stick(int x, int y, int first = 0)
+    {
+        device->axis(first, x);
+        device->axis(first + 1, y);
+        device->flush();
+        return output.take();
+    }
+
+    static char findCharacter(int code, bool shift)
+    {
+        for (char character = '\n'; character < 127; character++)
+        {
+            bool needsShift = false;
+            if (charToEvdev(character, needsShift) == code && needsShift == shift)
+                return character;
+        }
+        return '?';
+    }
+
+    FakeOutput output;
+    Context context;
+    std::unique_ptr<GptkDevice> device;
+};
+
+/** SDL indexes */
+enum
+{
+    PadA,
+    PadB,
+    PadX,
+    PadY,
+    PadBack,
+    PadGuide,
+    PadStart,
+    PadL3,
+    PadR3,
+    PadL1,
+    PadR1,
+    PadUp,
+    PadDown,
+    PadLeft,
+    PadRight
+};
+
+void testGptkClassic()
+{
+    GptkRig rig("# comment\na = b   # comment\nx = add_shift\ny = nothing\na_hk = f4\na_hk = add_alt\nl1 = mouse_left\n");
+    EXPECT(rig.tap(PadA), B_DOWN + " " + B_UP);
+    EXPECT(rig.tap(PadB), plus(KEY_Z) + " " + minus(KEY_Z)); // not in the file, but there is a default
+    EXPECT(rig.press(PadX), plus(KEY_LEFTSHIFT) + " " + C_DOWN);
+    EXPECT(rig.release(PadX), C_UP + " " + minus(KEY_LEFTSHIFT));
+    EXPECT(rig.tap(PadY), "");
+    EXPECT(rig.tap(PadL1), "+m1 -m1");
+
+    // Used as hotkey
+    EXPECT(rig.press(PadBack), "");
+    EXPECT(rig.press(PadA), plus(KEY_LEFTALT) + " " + plus(KEY_F4));
+    EXPECT(rig.release(PadBack), "");
+    EXPECT(rig.release(PadA), minus(KEY_F4) + " " + minus(KEY_LEFTALT));
+    // Used as key, long enough for games that check their keys once per frame
+    rig.tap(PadBack);
+    rig.wait(10);
+    EXPECT(rig.output.take(), plus(KEY_ESC));
+    rig.wait(10);
+    EXPECT(rig.output.take(), minus(KEY_ESC));
+
+    EXPECT(rig.stick(14000, 0), "");
+    EXPECT(rig.stick(16000, 0), plus(KEY_D));
+    EXPECT(rig.stick(-16000, 0), minus(KEY_D) + " " + A_DOWN);
+    rig.device->axis(4, 3001);
+    EXPECT(rig.output.take(), plus(KEY_HOME));
+}
+
+void testGptkClassicMouse()
+{
+    // The meaning of mouse_scale is different in gptokeyb2
+    GptkRig rig("left_analog_up = mouse_movement_up\nmouse_scale = 2048\ndeadzone_x = 2000\nr1 = mouse_slow\n");
+    rig.stick(16384, 0);
+    rig.wait(159);
+    CHECK(rig.output.movedX == 8 * 10);
+    rig.press(PadR1);
+    rig.wait(160);
+    CHECK(rig.output.movedX == 8 * 10 + 4 * 10);
+    rig.stick(0, 0);
+    CHECK(rig.device->deadline() == NEVER);
+}
+
+void testGptkStates()
+{
+    GptkRig rig("[controls]\nback = hold_state hk\nstart = push_state other\na = a\nb = b\nup = \"up\" repeat\n"
+                "[controls:hk]\noverlay = parent\na = c ctrl\n[controls:other]\noverlay = controls\na = pop_state\n");
+    EXPECT(rig.tap(PadX), "");
+    rig.press(PadBack);
+    EXPECT(rig.press(PadA), plus(KEY_LEFTCTRL) + " " + C_DOWN);
+    EXPECT(rig.tap(PadB), B_DOWN + " " + B_UP);
+    rig.release(PadBack);
+    EXPECT(rig.release(PadA), C_UP + " " + minus(KEY_LEFTCTRL));
+    EXPECT(rig.tap(PadA), A_DOWN + " " + A_UP);
+
+    rig.tap(PadStart);
+    EXPECT(rig.tap(PadB), B_DOWN + " " + B_UP);
+    EXPECT(rig.tap(PadA), A_DOWN + " " + A_UP); // returns, the key was copied by the overlay
+    CHECK(rig.press(PadStart).empty() && rig.release(PadStart).empty());
+    rig.tap(PadA);
+    EXPECT(rig.tap(PadA), A_DOWN + " " + A_UP);
+
+    const std::string up = plus(KEY_UP), upUp = minus(KEY_UP);
+    EXPECT(rig.press(PadUp), up);
+    rig.wait(499);
+    EXPECT(rig.output.take(), "");
+    rig.wait(61);
+    EXPECT(rig.output.take(), upUp + " " + up + " " + upUp + " " + up);
+    rig.device.reset();
+    EXPECT(rig.output.take(), upUp);
+}
+
+void testGptkMouse()
+{
+    GptkRig rig("[config]\nmouse_delay = 20\ndeadzone_scale = 10\nabsolute_step = 640\n[controls]\n"
+                "left_analog = mouse_movement\nright_analog = mouse_absolute\ndpad = mouse_movement\n"
+                "a = mouse_wheel_up\nmouse_wheel_amount = 3\n");
+    rig.stick(0, -16384);
+    rig.wait(99);
+    CHECK(rig.output.movedX == 0 && rig.output.movedY == -5 * 5);
+    rig.stick(0, 0);
+    rig.press(PadRight);
+    rig.wait(99);
+    CHECK(rig.output.movedX == 5 * 5);
+    rig.release(PadRight);
+    rig.stick(32767, 0, 2);
+    rig.wait(1);
+    CHECK(std::abs(rig.output.positionX - 1.0) < 0.01 && std::abs(rig.output.positionY) < 0.01);
+    EXPECT(rig.tap(PadA), "w0,-3"); // same direction as gptokeyb2
+}
+
+void testGptkText()
+{
+    GptkRig rig("[config]\ncharset = \"own\" \"Abc\"\nwordset = \"names\" \"Al\" \"Bo b\"\n[controls]\n"
+                "a = push_state letters\nb = push_state words\n"
+                "[controls:letters]\ncharset = own\nup = prev_letter\ndown = next_letter\nright = add_letter\n"
+                "left = remove_letter\nstart = finish_text\nback = cancel_text\n"
+                "[controls:words]\nwordset = names\nup = next_word\nstart = finish_text\nback = cancel_text\n");
+    EXPECT(rig.typed(PadA), "A");
+    EXPECT(rig.typed(PadUp), "<c");
+    EXPECT(rig.typed(PadDown), "<A");
+    EXPECT(rig.typed(PadDown), "<b");
+    EXPECT(rig.typed(PadRight), "b");
+    EXPECT(rig.typed(PadLeft), "<");
+    EXPECT(rig.typed(PadLeft), "");
+    EXPECT(rig.typed(PadStart), "\n");
+    EXPECT(rig.typed(PadDown), "");
+    EXPECT(rig.typed(PadB), "");
+    EXPECT(rig.typed(PadUp), "Bo b");
+    EXPECT(rig.typed(PadUp), "<<<<Al");
+    EXPECT(rig.typed(PadBack), "<<");
+    EXPECT(rig.typed(PadUp), "");
+}
+
+void testGptkFiles()
+{
+    const auto load = [](const std::string &content) { return loadGptkConfig(writeProfile(content, "test.gptk")); };
+    CHECK(load("a = b\n").classic);
+    CHECK(!load("a = b\nhotkey = c\n").classic);
+    CHECK(!load("[controls]\na = b\n").classic);
+    CHECK(load("a = b\r\nb = \\\"\r\n").warnings.empty());
+    CHECK(load("[controls]\na = wrong\nb = hold_state missing\n[other]\nx = y\n").warnings.size() == 3);
+    CHECK(load("[controls]\ndpad = hold_state x\na = arrow_keys\nb = push_state\noverlay = none\n").warnings.size() == 4);
+    CHECK(isGptkFile(writeProfile("\n a = b", "test.gptk")));
+    CHECK(!isGptkFile(writeProfile(profileXml(""))));
+    CHECK(!isGptkFile("/does/not/exist"));
+
+    bool rejected = false;
+    try
+    {
+        load("Just some text\nwithout meaning");
+    } catch (const std::runtime_error &)
+    {
+        rejected = true;
+    }
+    CHECK(rejected);
+
+    setenv("HOTKEY", "l3", 1);
+    GptkRig rig("a = b\na_hk = c\n");
+    unsetenv("HOTKEY");
+    EXPECT(rig.tap(PadBack), plus(KEY_ESC) + " " + minus(KEY_ESC));
+    rig.press(PadL3);
+    EXPECT(rig.tap(PadA), C_DOWN + " " + C_UP);
+}
+
 void testOpenDescriptors()
 {
     const std::string path = writeProfile("", "event1");
@@ -852,6 +1098,16 @@ void testSdl()
         app.update(++now);
         CHECK(app.quitRequested());
 
+        // The type of the file can change when it is loaded again
+        std::ofstream(directory / "test.amgp") << "a = a\n";
+        app.reloadProfiles();
+        EXPECT(output.take(), A_UP);
+        SDL_JoystickSetVirtualButton(joystick, 0, 0);
+        app.update(++now);
+        SDL_JoystickSetVirtualButton(joystick, 0, 1);
+        app.update(++now);
+        EXPECT(output.take(), A_DOWN);
+
         // All keys have to be released if the controller gets disconnected
         SDL_JoystickClose(joystick);
         SDL_JoystickDetachVirtual(index);
@@ -911,6 +1167,12 @@ int main()
                                                                                TEST(testInvalidProfiles),
                                                                                TEST(testCloseProgram),
                                                                                TEST(testHotkeyNames),
+                                                                               TEST(testGptkClassic),
+                                                                               TEST(testGptkClassicMouse),
+                                                                               TEST(testGptkStates),
+                                                                               TEST(testGptkMouse),
+                                                                               TEST(testGptkText),
+                                                                               TEST(testGptkFiles),
                                                                                TEST(testOpenDescriptors),
                                                                                TEST(testReleaseOnExit),
                                                                                TEST(testSdl)};

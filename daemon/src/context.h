@@ -21,9 +21,11 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <limits>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace amx {
 
@@ -58,17 +60,34 @@ class Context
     /** @brief Types the text in the background. */
     void typeText(const std::string &text);
 
+    /**
+     * @brief Presses a key in the background after all previous texts and keys.
+     * @param holdTime Time until the release and until the next key
+     */
+    void typeKey(int code, std::vector<int> modifiers, int holdTime);
+
     void poll();
     /** @returns time when poll() has to be called again */
     Millis deadline() const;
 
   private:
-    void typeNextCharacter();
+    struct Stroke
+    {
+        int key;
+        std::vector<int> modifiers;
+        int holdTime;
+    };
+
+    void addStroke(Stroke stroke);
+    void processStroke();
+    void pressStroke(const Stroke &stroke);
+    void releaseStroke(const Stroke &stroke);
 
     std::map<int, int> m_keys;
     std::map<int, int> m_mouseButtons;
-    std::string m_text;
-    Millis m_nextCharacter = 0;
+    std::deque<Stroke> m_strokes;
+    bool m_strokePressed = false;
+    Millis m_nextStroke = 0;
 };
 
 } // namespace amx

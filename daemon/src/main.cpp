@@ -15,6 +15,7 @@
  */
 
 #include "app.h"
+#include "gptkconfig.h"
 #include "log.h"
 #include "process.h"
 #include "profile.h"
@@ -73,7 +74,8 @@ Millis currentTime()
 void printHelp()
 {
     std::puts("Usage: antimicroxd [options] [profile]\n"
-              "Maps gamepad input to keyboard and mouse events using AntiMicroX profiles.\n"
+              "Maps gamepad input to keyboard and mouse events. Uses AntiMicroX profiles\n"
+              "and configuration files of gptokeyb and gptokeyb2.\n"
               "\n"
               "  -p, --profile FILE            Profile to use, can be repeated\n"
               "  -c, --profile-controller ID   Use the preceding profile only for the controller\n"
@@ -124,6 +126,15 @@ LogLevel parseLogLevel(const std::string &name)
 
 int checkProfile(const std::string &path)
 {
+    if (isGptkFile(path))
+    {
+        const GptkConfig config = loadGptkConfig(path);
+        std::printf("%s: valid %s configuration\n", path.c_str(), config.classic ? "gptokeyb" : "gptokeyb2");
+        for (const std::string &warning : config.warnings)
+            std::printf("  warning: %s\n", warning.c_str());
+        return EXIT_SUCCESS;
+    }
+
     const Profile profile = loadProfile(path);
     std::printf("%s: valid %s profile\n", path.c_str(), profile.gameController ? "game controller" : "joystick");
     for (const std::string &warning : profile.warnings)

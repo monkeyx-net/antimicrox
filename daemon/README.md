@@ -1,6 +1,6 @@
 # antimicroxd
 
-Gamepad to keyboard and mouse mapper for Linux without a graphical interface. It uses the profiles (`.amgp`) created by AntiMicroX, but it does not need Qt, X11 or Wayland. This makes it suitable for handhelds and other small devices.
+Gamepad to keyboard and mouse mapper for Linux without a graphical interface. It uses the profiles (`.amgp`) created by AntiMicroX or the configuration files of gptokeyb and gptokeyb2, but it does not need Qt, X11 or Wayland. This makes it suitable for handhelds and other small devices.
 
 Dependencies: SDL2 (2.0.14 or newer recommended), pugixml, a C++17 compiler and the `uinput` kernel module.
 
@@ -31,6 +31,23 @@ Create the profile with AntiMicroX on any computer, copy it to the device and ru
 `antimicroxd --help` lists all options. Controllers can be connected and disconnected at any time.
 
 Profiles of "game controllers" need a controller mapping known by SDL. If yours is missing add it with `--mappings FILE` or the `SDL_GAMECONTROLLERCONFIG` environment variable.
+
+### Files of gptokeyb and gptokeyb2
+
+    antimicroxd --quit-program game game.gptk
+
+The type of the file is detected by its content, the name does not matter. Both programs use different defaults and units, so antimicroxd distinguishes them: files with sections (`[controls]`) or other features of gptokeyb2 (for example `hotkey`, `dpad` or `overlay`) follow the rules of gptokeyb2, everything else the rules of the first gptokeyb. `--check` shows which one was selected and lists everything that can not be used.
+
+Layouts (`hold_state`, `push_state`, `overlay`...), `_hk` hotkeys, key repeat, mouse movement with all dead zone modes, `mouse_absolute` and text input with `charset` and `wordset` are supported. The `HOTKEY` environment variable changes the hotkey of the file, it does not affect `--quit-program`.
+
+Not supported:
+
+- the virtual Xbox controller (`-x`)
+- text input that is enabled by environment variables like `TEXTINPUTINTERACTIVE` or `TEXTINPUTPRESET`
+- `exclusive`, use `--grab`
+- sections for a single game (`[config:game]`) and the global file `~/.config/gptokeyb2.ini`
+
+`mouse_wheel_up` scrolls down and `mouse_wheel_down` scrolls up. This is what gptokeyb2 does, so existing files keep their direction. `--startSet` and `--mouse-rate` have no effect for these files.
 
 ### Hiding the controller from other programs
 
@@ -90,9 +107,10 @@ Behaves differently:
 
 ## Source code
 
-- `profile` reads the XML file
+- `profile` reads the XML file, `gptkconfig` the files of gptokeyb
 - `device` converts sticks, axes and D-pads to buttons and manages the sets
 - `button` runs the actions of a single button
 - `mouse` combines the movement of all buttons
+- `gptkdevice` replaces `device`, `button` and `mouse` for files of gptokeyb, `mapper` is the common interface
 - `app` connects SDL with the devices, it is the only part that depends on SDL
 - `output` is the interface for generated events, implemented by `uinputoutput` and `traceoutput`

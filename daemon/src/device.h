@@ -18,6 +18,7 @@
 
 #include "button.h"
 #include "context.h"
+#include "mapper.h"
 #include "profile.h"
 
 #include <map>
@@ -142,30 +143,30 @@ class Stick
  * Does not know where the input comes from. All indexes start with zero and
  * match the SDL joystick or game controller indexes, depending on the profile.
  */
-class Device : private ButtonOwner
+class Device : public Mapper, private ButtonOwner
 {
   public:
     /** @param guid GUID of the controller, selects the stick calibration */
     Device(Context &context, Profile profile, int startSet = 0, const std::string &guid = std::string());
     ~Device() override;
 
-    void button(int index, bool pressed);
-    void axis(int index, int value);
-    void hat(int index, int direction);
+    void button(int index, bool pressed) override;
+    void axis(int index, int value) override;
+    void hat(int index, int direction) override;
     /** @brief Processes stick movements, called after both axes are up to date. */
-    void flush();
+    void flush() override;
 
     /** @brief Announces the resting position, used to detect triggers of unknown joysticks. */
-    void setInitialAxis(int index, int value);
+    void setInitialAxis(int index, int value) override;
 
-    void poll();
-    Millis deadline() const;
+    void poll() override;
+    Millis deadline() const override;
 
-    const Profile &profile() const { return m_profile; }
-    int currentSet() const { return m_current; }
+    const std::string &path() const override { return m_profile.path; }
+    int currentSet() const override { return m_current; }
 
     /** @returns path of the profile that has to replace the current one or an empty string */
-    std::string takeProfileRequest();
+    std::string takeProfileRequest() override;
 
   private:
     struct Set

@@ -65,48 +65,78 @@ void Context::releaseMouseButton(int button)
     output.mouseButton(button, false);
 }
 
+void Context::addStroke(Stroke stroke)
+{
+    if (m_strokes.empty())
+        m_nextStroke = std::max(m_nextStroke, now);
+    m_strokes.push_back(std::move(stroke));
+}
+
+void Context::typeKey(int code, std::vector<int> modifiers, int holdTime)
+{
+    addStroke({code, std::move(modifiers), holdTime});
+}
+
 void Context::typeText(const std::string &text)
 {
-    if (m_text.empty())
-        m_nextCharacter = now;
+    bool usable = false;
     for (const char character : text)
     {
         bool shift = false;
-        if (charToEvdev(character, shift) != 0)
-            m_text += character;
+        const int key = charToEvdev(character, shift);
+        if (key == 0)
+            continue;
+        usable = true;
+        addStroke({key, shift ? std::vector<int>{KEY_LEFTSHIFT} : std::vector<int>(), 0});
     }
-    if (m_text.empty())
+    if (!usable)
         logMessage(LogLevel::Warning, "Text entry contains no characters of the US keyboard layout");
 }
 
-void Context::typeNextCharacter()
+void Context::pressStroke(const Stroke &stroke)
 {
-    bool shift = false;
-    const int key = charToEvdev(m_text.front(), shift);
-    m_text.erase(0, 1);
+    for (const int modifier : stroke.modifiers)
+        pressKey(modifier);
+    pressKey(stroke.key);
+}
 
-    if (shift)
-        pressKey(KEY_LEFTSHIFT);
-    pressKey(key);
-    releaseKey(key);
-    if (shift)
-        releaseKey(KEY_LEFTSHIFT);
+void Context::releaseStroke(const Stroke &stroke)
+{
+    releaseKey(stroke.key);
+    for (const int modifier : stroke.modifiers)
+        releaseKey(modifier);
+}
+
+void Context::processStroke()
+{
+    const Stroke &stroke = m_strokes.front();
+    if (!m_strokePressed)
+    {
+        pressStroke(stroke);
+        if (stroke.holdTime > 0)
+        {
+            m_strokePressed = true;
+            m_nextStroke = now + stroke.holdTime;
+            return;
+        }
+    }
+    releaseStroke(stroke);
+    m_strokePressed = false;
+    m_nextStroke = now + std::max<Millis>(stroke.holdTime, TIME_BETWEEN_CHARACTERS);
+    m_strokes.pop_front();
 }
 
 void Context::poll()
 {
-    if (!m_text.empty() && now >= m_nextCharacter)
-    {
-        typeNextCharacter();
-        m_nextCharacter = now + TIME_BETWEEN_CHARACTERS;
-    }
+    if (!m_strokes.empty() && now >= m_nextStroke)
+        processStroke();
     mouse.poll();
 }
 
 Millis Context::deadline() const
 {
     const Millis mouseDeadline = mouse.deadline();
-    return m_text.empty() ? mouseDeadline : std::min(m_nextCharacter, mouseDeadline);
+    return m_strokes.empty() ? mouseDeadline : std::min(m_nextStroke, mouseDeadline);
 }
 
 } // namespace amx

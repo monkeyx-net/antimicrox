@@ -15,6 +15,8 @@
  */
 
 #include "app.h"
+#include "device.h"
+#include "gptkdevice.h"
 #include "grab.h"
 #include "log.h"
 
@@ -85,6 +87,11 @@ int findButton(const std::string &name, bool gameController)
     return SDL_GameControllerGetButtonFromString(alias == ALIASES.end() ? name.c_str() : alias->second.c_str());
 }
 
+std::vector<std::string> profileWarnings(const std::string &path)
+{
+    return isGptkFile(path) ? loadGptkConfig(path).warnings : loadProfile(path).warnings;
+}
+
 } // namespace
 
 std::vector<std::string> parseHotkey(const std::string &text)
@@ -129,7 +136,7 @@ App::App(const Options &options, Output &output)
     // Report mistakes now and not when a controller is connected
     for (const Assignment &assignment : m_options.assignments)
     {
-        for (const std::string &warning : loadProfile(assignment.profile).warnings)
+        for (const std::string &warning : profileWarnings(assignment.profile))
             logMessage(LogLevel::Warning, assignment.profile + ": " + warning);
     }
 
@@ -174,7 +181,7 @@ void App::addController(int index)
 
     try
     {
-        const bool wanted = loadProfile(assignment->profile).gameController;
+        const bool wanted = isGptkFile(assignment->profile) || loadProfile(assignment->profile).gameController;
         if (wanted && !info.gameController)
         {
             logMessage(LogLevel::Error, assignment->profile +
@@ -225,15 +232,25 @@ bool App::setProfile(Controller &controller, std::string path, int startSet)
 {
     try
     {
-        Profile profile = loadProfile(path);
-        if (profile.gameController != (controller.gameController != nullptr))
+        // Read the file before the current profile gets removed, it could be invalid
+        std::unique_ptr<GptkConfig> config;
+        Profile profile;
+        if (isGptkFile(path))
+            config = std::make_unique<GptkConfig>(loadGptkConfig(path));
+        else
+            profile = loadProfile(path);
+        const bool wanted = config || profile.gameController;
+        if (wanted != (controller.gameController != nullptr))
         {
             logMessage(LogLevel::Error, path + " was created for a different type of controller");
             return false;
         }
 
         controller.device.reset(); // release all keys first
-        controller.device = std::make_unique<Device>(m_context, std::move(profile), startSet, controller.guid);
+        if (config)
+            controller.device = std::make_unique<GptkDevice>(m_context, std::move(*config));
+        else
+            controller.device = std::make_unique<Device>(m_context, std::move(profile), startSet, controller.guid);
         if (!controller.gameController)
         {
             for (int i = 0; i < SDL_JoystickNumAxes(controller.joystick); i++)
@@ -296,14 +313,14 @@ void App::removeController(SDL_JoystickID id)
 void App::reloadProfiles()
 {
     for (auto &item : m_controllers)
-        setProfile(item.second, item.second.device->profile().path, item.second.device->currentSet());
+        setProfile(item.second, item.second.device->path(), item.second.device->currentSet());
 }
 
 /**
  * SDL sends joystick events for opened game controllers as well.
  * @returns nullptr if the event has to be ignored
  */
-Device *App::find(SDL_JoystickID id, bool gameController)
+Mapper *App::find(SDL_JoystickID id, bool gameController)
 {
     const auto it = m_controllers.find(id);
     if (it == m_controllers.end() || (it->second.gameController != nullptr) != gameController)
@@ -326,24 +343,24 @@ void App::processEvents()
             break;
         case SDL_CONTROLLERBUTTONDOWN:
         case SDL_CONTROLLERBUTTONUP:
-            if (Device *device = find(event.cbutton.which, true))
+            if (Mapper *device = find(event.cbutton.which, true))
                 device->button(event.cbutton.button, event.cbutton.state == SDL_PRESSED);
             break;
         case SDL_CONTROLLERAXISMOTION:
-            if (Device *device = find(event.caxis.which, true))
+            if (Mapper *device = find(event.caxis.which, true))
                 device->axis(event.caxis.axis, event.caxis.value);
             break;
         case SDL_JOYBUTTONDOWN:
         case SDL_JOYBUTTONUP:
-            if (Device *device = find(event.jbutton.which, false))
+            if (Mapper *device = find(event.jbutton.which, false))
                 device->button(event.jbutton.button, event.jbutton.state == SDL_PRESSED);
             break;
         case SDL_JOYAXISMOTION:
-            if (Device *device = find(event.jaxis.which, false))
+            if (Mapper *device = find(event.jaxis.which, false))
                 device->axis(event.jaxis.axis, event.jaxis.value);
             break;
         case SDL_JOYHATMOTION:
-            if (Device *device = find(event.jhat.which, false))
+            if (Mapper *device = find(event.jhat.which, false))
                 device->hat(event.jhat.hat, event.jhat.value);
             break;
         default:
