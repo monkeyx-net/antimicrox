@@ -79,6 +79,7 @@ add_library(antimicroxd_core STATIC
     src/button.cpp
     src/context.cpp
     src/device.cpp
+    src/grab.cpp
     src/keymap.cpp
     src/log.cpp
     src/mouse.cpp

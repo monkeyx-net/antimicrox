@@ -15,6 +15,7 @@
  */
 
 #include "app.h"
+#include "grab.h"
 #include "log.h"
 
 #include <algorithm>
@@ -107,6 +108,9 @@ App::App(const Options &options, Output &output)
     if ((width > 0 && height > 0) || detectScreenSize(width, height))
         m_context.mouse.setScreenSize(width, height);
 
+    // HIDAPI bypasses the input devices of the kernel, they could not be reserved
+    if (m_options.grab)
+        SDL_SetHint("SDL_JOYSTICK_HIDAPI", "0");
     initialize(m_options.mappings);
 }
 
@@ -148,6 +152,7 @@ void App::addController(int index)
             return;
         }
 
+        const InputGrabber grabber;
         Controller controller;
         controller.name = info.name;
         controller.guid = info.guid;
@@ -168,6 +173,8 @@ void App::addController(int index)
         const SDL_JoystickID id = SDL_JoystickInstanceID(controller.joystick);
         if (m_controllers.count(id) == 0 && setProfile(controller, assignment->profile, m_options.startSet))
         {
+            if (m_options.grab)
+                grabber.grab(controller.name);
             m_controllers[id] = std::move(controller);
             return;
         }

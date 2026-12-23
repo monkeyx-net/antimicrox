@@ -18,12 +18,14 @@
 
 #include "app.h"
 #include "device.h"
+#include "grab.h"
 #include "keymap.h"
 #include "log.h"
 #include "process.h"
 
 #include <cmath>
 #include <cstdio>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -711,6 +713,17 @@ void testInvalidProfiles()
     CHECK(profile.sets[0].buttons.at(0).slots.empty());
 }
 
+void testOpenDescriptors()
+{
+    const std::string path = writeProfile("", "event1");
+    const std::string prefix = (directory / "event").string();
+    CHECK(openDescriptors(prefix).empty());
+    const int descriptor = ::open(path.c_str(), O_RDONLY);
+    CHECK(openDescriptors(prefix) == std::set<int>{descriptor});
+    ::close(descriptor);
+    CHECK(openDescriptors(prefix).empty());
+}
+
 void testReleaseOnExit()
 {
     Rig rig(profileXml(buttonXml(key('A'), "<toggle>true</toggle>") + stickXml()));
@@ -817,6 +830,7 @@ int main()
                                                                                TEST(testMouseSpring),
                                                                                TEST(testExtraAcceleration),
                                                                                TEST(testInvalidProfiles),
+                                                                               TEST(testOpenDescriptors),
                                                                                TEST(testReleaseOnExit),
                                                                                TEST(testSdl)};
 #undef TEST

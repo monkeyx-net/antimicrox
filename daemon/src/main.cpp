@@ -76,6 +76,7 @@ void printHelp()
               "                                with this index (see --list), name or GUID\n"
               "  -s, --startSet NUMBER         Set to start with (1-8)\n"
               "  -m, --mappings FILE           SDL game controller mappings (gamecontrollerdb.txt)\n"
+              "  -g, --grab                    Hide used controllers from other programs\n"
               "      --screen WxH              Screen size used by the spring mouse mode\n"
               "      --poll-rate MS            Time between checks of the controller (1-100, default 10)\n"
               "      --mouse-rate MS           Time between mouse movements (1-100, default 5)\n"
@@ -177,6 +178,7 @@ int parseAndRun(int argc, char **argv)
                                           {"profile-controller", required_argument, nullptr, 'c'},
                                           {"startSet", required_argument, nullptr, 's'},
                                           {"mappings", required_argument, nullptr, 'm'},
+                                          {"grab", no_argument, nullptr, 'g'},
                                           {"screen", required_argument, nullptr, Screen},
                                           {"poll-rate", required_argument, nullptr, PollRate},
                                           {"mouse-rate", required_argument, nullptr, MouseRate},
@@ -195,7 +197,7 @@ int parseAndRun(int argc, char **argv)
     bool list = false;
 
     int option = 0;
-    while ((option = getopt_long(argc, argv, "p:c:s:m:nlhv", LONG_OPTIONS, nullptr)) != -1)
+    while ((option = getopt_long(argc, argv, "p:c:s:m:gnlhv", LONG_OPTIONS, nullptr)) != -1)
     {
         switch (option)
         {
@@ -212,6 +214,9 @@ int parseAndRun(int argc, char **argv)
             break;
         case 'm':
             options.mappings = optarg;
+            break;
+        case 'g':
+            options.grab = true;
             break;
         case Screen: {
             char rest = '\0';

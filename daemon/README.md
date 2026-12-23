@@ -32,6 +32,17 @@ Create the profile with AntiMicroX on any computer, copy it to the device and ru
 
 Profiles of "game controllers" need a controller mapping known by SDL. If yours is missing add it with `--mappings FILE` or the `SDL_GAMECONTROLLERCONFIG` environment variable.
 
+### Hiding the controller from other programs
+
+Many games support controllers themselves. If you map a button to a key such a game receives both, the button and the key. `--grab` prevents this:
+
+    antimicroxd --grab profile.amgp
+
+- Only controllers with a profile are hidden. They are available again as soon as antimicroxd exits.
+- Nothing else receives their input meanwhile, including hotkey daemons, launchers and on-screen menus of the system. Buttons without a mapping do nothing.
+- Games still see that a controller is connected, it just seems to be idle. Some show button symbols of the controller because of this.
+- Programs which access the controller directly through hidraw or USB, for example Steam, are not affected.
+
 ### systemd service
 
     [Unit]

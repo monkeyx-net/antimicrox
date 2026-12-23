@@ -44,6 +44,8 @@ struct Options
     int screenWidth = 0;
     int screenHeight = 0;
     std::string mappings;
+    /** Hide used controllers from other programs */
+    bool grab = false;
 };
 
 struct ControllerInfo
