@@ -27,4 +27,14 @@ std::vector<std::string> splitArguments(const std::string &arguments);
 /** @brief Starts a program or script which continues to run independently. */
 void runDetached(const std::string &path, const std::string &arguments);
 
+/**
+ * @brief Closes all programs with this name.
+ *
+ * Asks them to exit first and kills those that are still running after the timeout.
+ * @param name Exact name of the process or its executable file
+ * @param timeout Time in milliseconds
+ * @returns false if there was no such program or if it could not be closed
+ */
+bool closeProgram(const std::string &name, int timeout);
+
 } // namespace amx

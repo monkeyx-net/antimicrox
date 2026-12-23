@@ -16,6 +16,7 @@
 
 #include "app.h"
 #include "log.h"
+#include "process.h"
 #include "profile.h"
 #include "traceoutput.h"
 #include "uinputoutput.h"
@@ -40,6 +41,9 @@
 using namespace amx;
 
 namespace {
+
+/** Time for the closed program to save its data, in milliseconds */
+const int CLOSE_TIMEOUT = 5000;
 
 volatile std::sig_atomic_t quitRequested = 0;
 volatile std::sig_atomic_t reloadRequested = 0;
@@ -77,6 +81,9 @@ void printHelp()
               "  -s, --startSet NUMBER         Set to start with (1-8)\n"
               "  -m, --mappings FILE           SDL game controller mappings (gamecontrollerdb.txt)\n"
               "  -g, --grab                    Hide used controllers from other programs\n"
+              "  -q, --quit-program NAME       Close this program and quit with Start + Select\n"
+              "      --quit-hotkey BUTTONS     Use other buttons to quit, for example guide or\n"
+              "                                l1+r1+start, works without --quit-program as well\n"
               "      --screen WxH              Screen size used by the spring mouse mode\n"
               "      --poll-rate MS            Time between checks of the controller (1-100, default 10)\n"
               "      --mouse-rate MS           Time between mouse movements (1-100, default 5)\n"
@@ -137,7 +144,8 @@ int listControllers(const std::string &mappings)
     return EXIT_SUCCESS;
 }
 
-int run(const Options &options, bool dryRun)
+/** @returns true if the quit hotkey was used */
+bool run(const Options &options, bool dryRun)
 {
     std::unique_ptr<Output> output;
     if (dryRun)
@@ -148,7 +156,7 @@ int run(const Options &options, bool dryRun)
     App app(options, *output);
     installSignalHandlers();
 
-    while (!quitRequested)
+    while (!quitRequested && !app.quitRequested())
     {
         if (reloadRequested)
         {
@@ -161,7 +169,7 @@ int run(const Options &options, bool dryRun)
         const timespec time = {wait / 1000, (wait % 1000) * 1000000L};
         nanosleep(&time, nullptr);
     }
-    return EXIT_SUCCESS;
+    return app.quitRequested();
 }
 
 int parseAndRun(int argc, char **argv)
@@ -172,13 +180,16 @@ int parseAndRun(int argc, char **argv)
         PollRate,
         MouseRate,
         Check,
-        Level
+        Level,
+        QuitHotkey
     };
     static const option LONG_OPTIONS[] = {{"profile", required_argument, nullptr, 'p'},
                                           {"profile-controller", required_argument, nullptr, 'c'},
                                           {"startSet", required_argument, nullptr, 's'},
                                           {"mappings", required_argument, nullptr, 'm'},
                                           {"grab", no_argument, nullptr, 'g'},
+                                          {"quit-program", required_argument, nullptr, 'q'},
+                                          {"quit-hotkey", required_argument, nullptr, QuitHotkey},
                                           {"screen", required_argument, nullptr, Screen},
                                           {"poll-rate", required_argument, nullptr, PollRate},
                                           {"mouse-rate", required_argument, nullptr, MouseRate},
@@ -193,11 +204,12 @@ int parseAndRun(int argc, char **argv)
     Options options;
     if (access(ANTIMICROX_MAPPINGS, R_OK) == 0)
         options.mappings = ANTIMICROX_MAPPINGS;
+    std::string quitProgram;
     bool dryRun = false;
     bool list = false;
 
     int option = 0;
-    while ((option = getopt_long(argc, argv, "p:c:s:m:gnlhv", LONG_OPTIONS, nullptr)) != -1)
+    while ((option = getopt_long(argc, argv, "p:c:s:m:q:gnlhv", LONG_OPTIONS, nullptr)) != -1)
     {
         switch (option)
         {
@@ -217,6 +229,14 @@ int parseAndRun(int argc, char **argv)
             break;
         case 'g':
             options.grab = true;
+            break;
+        case 'q':
+            quitProgram = optarg;
+            if (quitProgram.empty() || quitProgram.find('/') != std::string::npos)
+                throw std::invalid_argument("--quit-program needs the name of a program without path");
+            break;
+        case QuitHotkey:
+            options.quitHotkey = parseHotkey(optarg);
             break;
         case Screen: {
             char rest = '\0';
@@ -260,7 +280,19 @@ int parseAndRun(int argc, char **argv)
     if (options.assignments.empty())
         throw std::invalid_argument("No profile specified, see --help");
 
-    return run(options, dryRun);
+    if (!quitProgram.empty() && options.quitHotkey.empty())
+        options.quitHotkey = parseHotkey("back+start");
+
+    // The controller is available again and all keys are released before the program gets closed
+    const bool hotkeyPressed = run(options, dryRun);
+    if (!hotkeyPressed || quitProgram.empty())
+        return EXIT_SUCCESS;
+    if (dryRun)
+    {
+        std::printf("close %s\n", quitProgram.c_str());
+        return EXIT_SUCCESS;
+    }
+    return closeProgram(quitProgram, CLOSE_TIMEOUT) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 } // namespace

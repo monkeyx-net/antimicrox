@@ -19,8 +19,10 @@
 #include "log.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <glob.h>
+#include <sstream>
 #include <stdexcept>
 
 namespace amx {
@@ -68,7 +70,36 @@ bool detectScreenSize(int &width, int &height)
     return found;
 }
 
+/** @returns SDL index of the button or -1 */
+int findButton(const std::string &name, bool gameController)
+{
+    if (!gameController)
+    {
+        const bool isNumber = !name.empty() && name.size() < 4 && name.find_first_not_of("0123456789") == std::string::npos;
+        return isNumber ? std::atoi(name.c_str()) - 1 : -1;
+    }
+
+    static const std::map<std::string, std::string> ALIASES = {
+        {"select", "back"}, {"l1", "leftshoulder"}, {"r1", "rightshoulder"}, {"l3", "leftstick"}, {"r3", "rightstick"}};
+    const auto alias = ALIASES.find(name);
+    return SDL_GameControllerGetButtonFromString(alias == ALIASES.end() ? name.c_str() : alias->second.c_str());
+}
+
 } // namespace
+
+std::vector<std::string> parseHotkey(const std::string &text)
+{
+    std::vector<std::string> result;
+    std::stringstream stream(text + "+");
+    std::string name;
+    while (std::getline(stream, name, '+'))
+    {
+        if (findButton(name, true) < 0 && findButton(name, false) < 0)
+            throw std::invalid_argument("Unknown button \"" + name + "\" in hotkey, use for example back+start");
+        result.push_back(name);
+    }
+    return result;
+}
 
 void App::initialize(const std::string &mappings)
 {
@@ -173,6 +204,7 @@ void App::addController(int index)
         const SDL_JoystickID id = SDL_JoystickInstanceID(controller.joystick);
         if (m_controllers.count(id) == 0 && setProfile(controller, assignment->profile, m_options.startSet))
         {
+            resolveQuitHotkey(controller);
             if (m_options.grab)
                 grabber.grab(controller.name);
             m_controllers[id] = std::move(controller);
@@ -218,6 +250,33 @@ bool App::setProfile(Controller &controller, std::string path, int startSet)
         logMessage(LogLevel::Error, error.what());
         return false;
     }
+}
+
+void App::resolveQuitHotkey(Controller &controller) const
+{
+    for (const std::string &name : m_options.quitHotkey)
+    {
+        const int button = findButton(name, controller.gameController != nullptr);
+        if (button < 0)
+        {
+            controller.quitHotkey.clear();
+            logMessage(LogLevel::Warning, "The quit hotkey is not available for " + controller.name + ", " +
+                                              (controller.gameController ? "use button names" : "use button numbers"));
+            return;
+        }
+        controller.quitHotkey.push_back(button);
+    }
+}
+
+bool App::isQuitHotkeyPressed(const Controller &controller)
+{
+    return !controller.quitHotkey.empty() &&
+           std::all_of(controller.quitHotkey.begin(), controller.quitHotkey.end(), [&](int button) {
+               if (controller.gameController)
+                   return SDL_GameControllerGetButton(controller.gameController,
+                                                      static_cast<SDL_GameControllerButton>(button)) == 1;
+               return SDL_JoystickGetButton(controller.joystick, button) == 1;
+           });
 }
 
 void App::removeController(SDL_JoystickID id)
@@ -299,6 +358,7 @@ void App::update(Millis now)
     processEvents();
     for (auto &item : m_controllers)
     {
+        m_quitRequested = m_quitRequested || isQuitHotkeyPressed(item.second);
         item.second.device->flush();
         item.second.device->poll();
         const std::string profile = item.second.device->takeProfileRequest();

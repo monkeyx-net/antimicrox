@@ -43,6 +43,19 @@ Many games support controllers themselves. If you map a button to a key such a g
 - Games still see that a controller is connected, it just seems to be idle. Some show button symbols of the controller because of this.
 - Programs which access the controller directly through hidraw or USB, for example Steam, are not affected.
 
+### Closing the game with the controller
+
+    antimicroxd --grab --quit-program game profile.amgp
+
+Start + Select closes the program and antimicroxd. The program gets 5 seconds to exit on its own, afterwards it is killed.
+
+- The name has to match exactly. `ps -A` shows it while the game is running. Games started by an interpreter or emulator may have the name of that program, for example `box64`.
+- All programs with this name are closed.
+- `--quit-hotkey guide` or `--quit-hotkey l1+r1+start` selects other buttons. Possible are `a`, `b`, `x`, `y`, `back` (`select`), `start`, `guide`, `l1`, `r1`, `l3`, `r3`, `dpup`, `dpdown`, `dpleft` and `dpright`, but not the triggers.
+- Joystick profiles need the button numbers shown by AntiMicroX: `--quit-hotkey 7+8`
+- Without `--quit-program` the hotkey stops only antimicroxd.
+- Keys assigned to these buttons are still sent when you press them.
+
 ### systemd service
 
     [Unit]

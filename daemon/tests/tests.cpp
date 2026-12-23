@@ -24,6 +24,7 @@
 #include "process.h"
 
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <fcntl.h>
 #include <filesystem>
@@ -31,6 +32,7 @@
 #include <functional>
 #include <linux/input-event-codes.h>
 #include <sstream>
+#include <sys/wait.h>
 #include <unistd.h>
 
 using namespace amx;
@@ -713,6 +715,75 @@ void testInvalidProfiles()
     CHECK(profile.sets[0].buttons.at(0).slots.empty());
 }
 
+/** Starts a script with this name. */
+pid_t startScript(const std::string &name, const std::string &content)
+{
+    const std::string path = writeProfile("#!/bin/sh\n" + content, name);
+    std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+    const std::string ready = path + ".ready";
+    const pid_t pid = ::fork();
+    if (pid == 0)
+    {
+        ::execl(path.c_str(), path.c_str(), ready.c_str(), nullptr);
+        ::_exit(127);
+    }
+    for (int i = 0; i < 200 && !std::filesystem::exists(ready); i++)
+        ::usleep(10000);
+    CHECK(std::filesystem::exists(ready));
+    return pid;
+}
+
+int waitForSignal(pid_t pid)
+{
+    int status = 0;
+    ::waitpid(pid, &status, 0);
+    return WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+}
+
+void testCloseProgram()
+{
+    // Unique, all programs with the same name get closed
+    const std::string name = "amx" + std::to_string(getpid());
+    const std::string similar = name + "2";
+    const std::string longName = name + "-with-a-long-name";
+    const std::string loop = "touch \"$1\"\nwhile true; do sleep 0.05; done\n";
+    const pid_t polite = startScript(name, loop);
+    const pid_t other = startScript(similar, loop);
+    CHECK(closeProgram(name, 2000));
+    CHECK(waitForSignal(polite) == SIGTERM);
+    CHECK(::waitpid(other, nullptr, WNOHANG) == 0); // similar names are not affected
+
+    setLogLevel(LogLevel::None);
+    const pid_t stubborn = startScript(longName, "trap '' TERM\n" + loop);
+    CHECK(!closeProgram(longName + "2", 100));
+    CHECK(closeProgram(longName, 200));
+    CHECK(waitForSignal(stubborn) == SIGKILL);
+    CHECK(!closeProgram("amx-not-running", 100));
+    CHECK(!closeProgram("", 100));
+    setLogLevel(LogLevel::Error);
+
+    CHECK(closeProgram(similar, 2000));
+    CHECK(waitForSignal(other) == SIGTERM);
+}
+
+void testHotkeyNames()
+{
+    CHECK(parseHotkey("select+start").size() == 2);
+    CHECK(parseHotkey("7+8").size() == 2);
+    for (const char *text : {"", "start+", "nothing", "0", "l2"})
+    {
+        bool rejected = false;
+        try
+        {
+            parseHotkey(text);
+        } catch (const std::invalid_argument &)
+        {
+            rejected = true;
+        }
+        CHECK(rejected);
+    }
+}
+
 void testOpenDescriptors()
 {
     const std::string path = writeProfile("", "event1");
@@ -741,6 +812,7 @@ void testSdl()
 {
 #if SDL_VERSION_ATLEAST(2, 24, 0)
     Options options;
+    options.quitHotkey = parseHotkey("select+start");
     options.assignments.push_back({writeProfile(profileXml(buttonXml(key('A')) + stickXml())), ""});
     FakeOutput output;
     {
@@ -772,6 +844,13 @@ void testSdl()
         SDL_JoystickSetVirtualButton(joystick, 0, 1);
         app.update(++now);
         EXPECT(output.take(), A_DOWN);
+
+        SDL_JoystickSetVirtualButton(joystick, SDL_CONTROLLER_BUTTON_START, 1);
+        app.update(++now);
+        CHECK(!app.quitRequested());
+        SDL_JoystickSetVirtualButton(joystick, SDL_CONTROLLER_BUTTON_BACK, 1);
+        app.update(++now);
+        CHECK(app.quitRequested());
 
         // All keys have to be released if the controller gets disconnected
         SDL_JoystickClose(joystick);
@@ -830,6 +909,8 @@ int main()
                                                                                TEST(testMouseSpring),
                                                                                TEST(testExtraAcceleration),
                                                                                TEST(testInvalidProfiles),
+                                                                               TEST(testCloseProgram),
+                                                                               TEST(testHotkeyNames),
                                                                                TEST(testOpenDescriptors),
                                                                                TEST(testReleaseOnExit),
                                                                                TEST(testSdl)};

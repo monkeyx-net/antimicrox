@@ -46,6 +46,8 @@ struct Options
     std::string mappings;
     /** Hide used controllers from other programs */
     bool grab = false;
+    /** Buttons that quit the application if they are pressed together, see parseHotkey() */
+    std::vector<std::string> quitHotkey;
 };
 
 struct ControllerInfo
@@ -55,6 +57,13 @@ struct ControllerInfo
     std::string guid;
     bool gameController;
 };
+
+/**
+ * @brief Splits a hotkey like "back+start" or "7+8".
+ * Game controllers use the names of SDL, joysticks the button numbers of AntiMicroX.
+ * @throws std::invalid_argument if a button is unknown
+ */
+std::vector<std::string> parseHotkey(const std::string &text);
 
 /** @brief Connects the controllers provided by SDL with the mapping devices. */
 class App
@@ -72,6 +81,9 @@ class App
     /** @returns time in milliseconds until the next update */
     int waitTime() const;
 
+    /** @returns true if the quit hotkey was pressed */
+    bool quitRequested() const { return m_quitRequested; }
+
     void reloadProfiles();
     std::size_t deviceCount() const { return m_controllers.size(); }
 
@@ -86,9 +98,13 @@ class App
         std::string name;
         std::string guid;
         std::unique_ptr<Device> device;
+        /** SDL indexes of the buttons, empty if the hotkey is not available */
+        std::vector<int> quitHotkey;
     };
 
     void processEvents();
+    void resolveQuitHotkey(Controller &controller) const;
+    static bool isQuitHotkeyPressed(const Controller &controller);
     void addController(int index);
     void removeController(SDL_JoystickID id);
     /** @param path copied, it usually belongs to the profile that gets replaced */
@@ -97,6 +113,7 @@ class App
 
     Options m_options;
     Context m_context;
+    bool m_quitRequested = false;
     std::map<SDL_JoystickID, Controller> m_controllers;
 };
 
