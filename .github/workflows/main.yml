@@ -1,16 +1,18 @@
 name: Build
 
 concurrency:
-    group: build-${{ github.head_ref }}
+    group: build-${{ github.head_ref || github.ref }}
     cancel-in-progress: true
 
 on:
     push:
         branches:
             - master
+            - cli
     pull_request:
         branches:
             - master
+            - cli
     workflow_dispatch:
 
 jobs:

@@ -1,16 +1,18 @@
 name: Check code formatting
 
 concurrency:
-    group: format-${{ github.head_ref }}
+    group: format-${{ github.head_ref || github.ref }}
     cancel-in-progress: true
 
 on:
     push:
         branches:
             - master
+            - cli
     pull_request:
         branches:
             - master
+            - cli
 
 jobs:
     test:

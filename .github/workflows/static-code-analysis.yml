@@ -1,13 +1,14 @@
 name: Static Code Analysis
 
 concurrency:
-    group: static-code-analysis-${{ github.head_ref }}
+    group: static-code-analysis-${{ github.head_ref || github.ref }}
     cancel-in-progress: true
 
 on:
     push:
         branches:
             - master
+            - cli
     workflow_dispatch:
 
 jobs:
