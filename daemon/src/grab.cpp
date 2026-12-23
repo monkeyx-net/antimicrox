@@ -17,6 +17,7 @@
 #include "grab.h"
 #include "log.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -41,6 +42,14 @@ std::set<int> openDescriptors(const std::string &prefix)
     return result;
 }
 
+bool isMotionSensor(int descriptor)
+{
+    unsigned long properties[INPUT_PROP_MAX / (8 * sizeof(unsigned long)) + 1] = {};
+    if (::ioctl(descriptor, EVIOCGPROP(sizeof(properties)), properties) < 0)
+        return false;
+    return (properties[0] >> INPUT_PROP_ACCELEROMETER) & 1;
+}
+
 bool waitForInput(const std::vector<int> &descriptors, int timeout)
 {
     std::vector<pollfd> requests;
@@ -52,6 +61,13 @@ bool waitForInput(const std::vector<int> &descriptors, int timeout)
 InputGrabber::InputGrabber()
     : m_before(openDescriptors(EVENT_DEVICES))
 {
+}
+
+bool InputGrabber::hasNewDevice() const
+{
+    const std::set<int> descriptors = openDescriptors(EVENT_DEVICES);
+    return std::any_of(descriptors.begin(), descriptors.end(),
+                       [&](int descriptor) { return m_before.count(descriptor) == 0 && !isMotionSensor(descriptor); });
 }
 
 bool InputGrabber::grab(const std::string &controllerName) const

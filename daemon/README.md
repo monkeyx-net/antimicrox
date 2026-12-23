@@ -18,13 +18,14 @@ The installation contains a list of controller mappings and an udev rule that gi
 
     daemon/package-arm.sh build-arm
 
-This creates `build-arm/antimicroxd-arm.tar.gz` with programs for 64-bit (`aarch64`) and 32-bit (`armhf`) systems on any x86_64 computer. They need glibc 2.17 and SDL 2.0.10 or newer, both are provided by the system of the device. Nothing has to be installed:
+This creates `build-arm/antimicroxd-arm.tar.gz` with programs for 64-bit (`aarch64`) and 32-bit (`armhf`) systems on any x86_64 computer. They need nothing but glibc 2.17 or newer from the system of the device and do not have to be installed:
 
     chmod +x antimicroxd.aarch64
     ./antimicroxd.aarch64 --mappings gamecontrollerdb.txt --list
 
 - `uname -m` shows the type of the kernel. Some devices combine a 64-bit kernel with 32-bit programs, use `armhf` if the other one fails with "not found".
 - Most handheld systems already set `SDL_GAMECONTROLLERCONFIG` for their built-in controls or have their own mapping file, `--mappings` is not needed then.
+- The programs contain a small version of SDL that only supports controllers. They need about a third of the memory, because the SDL of most systems also loads libraries for sound and graphics. If the controls only work with the modified SDL of your device, build antimicroxd there as described above.
 - `/dev/uinput` has to be accessible. Many handhelds run everything as root, otherwise use `sudo` or the udev rule.
 
 ## Usage

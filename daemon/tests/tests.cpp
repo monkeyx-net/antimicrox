@@ -181,9 +181,14 @@ struct Rig
 
     void wait(int milliseconds)
     {
+        device->poll();
+        context.poll();
         for (int i = 0; i < milliseconds; i++)
         {
             context.now++;
+            // The application sleeps until this time
+            if (std::min(device->deadline(), context.deadline()) > context.now)
+                continue;
             device->poll();
             context.poll();
         }
@@ -838,9 +843,15 @@ struct GptkRig
 
     void wait(int milliseconds)
     {
+        device->flush();
+        device->poll();
+        context.poll();
         for (int i = 0; i < milliseconds; i++)
         {
             context.now++;
+            // The application sleeps until this time
+            if (std::min(device->deadline(), context.deadline()) > context.now)
+                continue;
             device->flush();
             device->poll();
             context.poll();
@@ -1203,6 +1214,12 @@ void testSdlPads()
         return 0;
     };
     const int first = SDL_JoystickAttachVirtualEx(&description);
+    if (first < 0)
+    {
+        std::printf("  skipped, no virtual joysticks: %s\n", SDL_GetError());
+        setLogLevel(LogLevel::Error);
+        return;
+    }
     app.update(++now);
     FakePad *firstPad = output.pad;
     CHECK(firstPad != nullptr);

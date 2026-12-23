@@ -2,14 +2,14 @@
 # Builds antimicroxd for ARM handhelds on a x86_64 or ARM computer:
 #   daemon/package-arm.sh OUTPUT_DIRECTORY [aarch64] [armhf]
 #
-# Needs cmake, pkg-config, curl, dpkg-deb, python3 with venv and pip.
-# The programs work with glibc 2.17 and SDL 2.0.10 or newer. SDL is used from
-# the device because its version is often adapted to the hardware, everything
-# else is part of the program.
+# Needs cmake, curl, python3 with venv and pip.
+# The programs only need glibc 2.17 or newer. They contain a version of SDL that
+# supports nothing but controllers. It needs much less memory than the one of
+# the device, which also loads libraries for sound and graphics.
 set -eu
 
 ZIG_VERSION=0.17.1
-SDL_VERSION=2.0.10+dfsg1-3
+SDL_VERSION=2.32.10
 PUGIXML_VERSION=1.14
 GLIBC_VERSION=2.17
 
@@ -36,31 +36,28 @@ if [ ! -d "$PUGIXML" ]; then
     tar -xzf "$WORK/pugixml.tar.gz" -C "$WORK"
 fi
 
+SDL=$WORK/SDL2-$SDL_VERSION
+if [ ! -d "$SDL" ]; then
+    curl -fsSL "http://archive.ubuntu.com/ubuntu/pool/main/libs/libsdl2/libsdl2_$SDL_VERSION+dfsg.orig.tar.gz" \
+        -o "$WORK/sdl.tar.gz"
+    rm -rf "$WORK/sdl"
+    mkdir "$WORK/sdl"
+    tar -xzf "$WORK/sdl.tar.gz" -C "$WORK/sdl" --strip-components=1
+    # The table for replacing SDL at runtime would keep all unused functions
+    sed -i 's/#define SDL_DYNAMIC_API 1/#define SDL_DYNAMIC_API 0/' "$WORK/sdl/src/dynapi/SDL_dynapi.h"
+    mv "$WORK/sdl" "$SDL"
+fi
+
 for ARCH in "$@"; do
     case $ARCH in
-    aarch64) DEB=arm64 TRIPLET=aarch64-linux-gnu TARGET=aarch64-linux-gnu.$GLIBC_VERSION CPU=cortex_a35 ;;
-    armhf) DEB=armhf TRIPLET=arm-linux-gnueabihf TARGET=arm-linux-gnueabihf.$GLIBC_VERSION CPU=cortex_a7 ;;
+    # The x86_64 program is only useful for tests
+    x86_64) TARGET=x86_64-linux-gnu.$GLIBC_VERSION CPU=baseline ;;
+    aarch64) TARGET=aarch64-linux-gnu.$GLIBC_VERSION CPU=cortex_a35 ;;
+    armhf) TARGET=arm-linux-gnueabihf.$GLIBC_VERSION CPU=cortex_a7 ;;
     *) echo "Unknown architecture $ARCH" >&2; exit 1 ;;
     esac
     DIR=$WORK/$ARCH
-    ROOT=$DIR/root
-    mkdir -p "$ROOT" "$DIR/pkgconfig"
-
-    for PACKAGE in libsdl2-2.0-0 libsdl2-dev; do
-        FILE=$DIR/$PACKAGE.deb
-        [ -f "$FILE" ] || curl -fsSL -o "$FILE" \
-            "http://ports.ubuntu.com/ubuntu-ports/pool/universe/libs/libsdl2/${PACKAGE}_${SDL_VERSION}_$DEB.deb"
-        dpkg-deb -x "$FILE" "$ROOT"
-    done
-
-    # Separate directory, otherwise the headers of glibc would be mixed with others
-    cat >"$DIR/pkgconfig/sdl2.pc" <<PC
-Name: sdl2
-Description: SDL
-Version: 2.0.10
-Libs: $ROOT/usr/lib/$TRIPLET/libSDL2-2.0.so.0
-Cflags: -I$ROOT/usr/include/SDL2 -I$ROOT/usr/include/$TRIPLET
-PC
+    mkdir -p "$DIR"
     for TOOL in cc c++ ar ranlib; do
         FLAGS=
         case $TOOL in c*) FLAGS="-target $TARGET -mcpu=$CPU" ;; esac
@@ -81,9 +78,17 @@ CMAKE
     cmake -S "$PUGIXML" -B "$DIR/pugixml" -DCMAKE_TOOLCHAIN_FILE="$DIR/toolchain.cmake" \
         -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_INSTALL_PREFIX="$DIR/prefix" >/dev/null
     cmake --build "$DIR/pugixml" --target install >/dev/null
-    PKG_CONFIG_LIBDIR=$DIR/pkgconfig cmake -S "$SOURCE" -B "$DIR/build" \
+    cmake -S "$SDL" -B "$DIR/sdl" -DCMAKE_TOOLCHAIN_FILE="$DIR/toolchain.cmake" \
+        -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_INSTALL_PREFIX="$DIR/prefix" \
+        -DCMAKE_C_FLAGS="-ffunction-sections -fdata-sections" -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF \
+        -DSDL_AUDIO=OFF -DSDL_VIDEO=OFF -DSDL_RENDER=OFF -DSDL_HAPTIC=OFF -DSDL_POWER=OFF -DSDL_SENSOR=OFF \
+        -DSDL_HIDAPI=OFF -DSDL_FILESYSTEM=OFF -DSDL_LOCALE=OFF -DSDL_MISC=OFF -DSDL_DBUS=OFF -DSDL_IBUS=OFF \
+        -DSDL_LIBUDEV=OFF >"$DIR/sdl.log" 2>&1
+    cmake --build "$DIR/sdl" --parallel "$(getconf _NPROCESSORS_ONLN)" --target install >>"$DIR/sdl.log" 2>&1 ||
+        { tail -20 "$DIR/sdl.log" >&2; exit 1; }
+    cmake -S "$SOURCE" -B "$DIR/build" \
         -DCMAKE_TOOLCHAIN_FILE="$DIR/toolchain.cmake" -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_EXE_LINKER_FLAGS=-s -DWITH_TESTS="${WITH_TESTS:-OFF}" >/dev/null
+        -DCMAKE_EXE_LINKER_FLAGS="-s -Wl,--gc-sections" -DWITH_TESTS="${WITH_TESTS:-OFF}" >/dev/null
     cmake --build "$DIR/build" --parallel "$(getconf _NPROCESSORS_ONLN)"
     cp "$DIR/build/antimicroxd" "$PACKAGE_DIR/antimicroxd.$ARCH"
 done
@@ -92,6 +97,7 @@ cp "$SOURCE/README.md" "$PACKAGE_DIR/"
 cp "$SOURCE/../share/gamecontrollerdb_linux.txt" "$PACKAGE_DIR/gamecontrollerdb.txt"
 cp "$SOURCE/../LICENSE" "$PACKAGE_DIR/licenses/antimicroxd"
 cp "$SOURCE/../share/LICENSE_SDL_GameControllerDB" "$PACKAGE_DIR/licenses/SDL_GameControllerDB"
+cp "$SDL/LICENSE.txt" "$PACKAGE_DIR/licenses/SDL"
 cp "$PUGIXML/LICENSE.md" "$PACKAGE_DIR/licenses/pugixml"
 cp "$("$WORK/venv/bin/python" -c 'import os, ziglang; print(os.path.dirname(ziglang.__file__))')/lib/libcxx/LICENSE.TXT" \
     "$PACKAGE_DIR/licenses/libcxx"

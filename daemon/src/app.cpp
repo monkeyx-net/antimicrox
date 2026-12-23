@@ -33,7 +33,7 @@ namespace amx {
 namespace {
 
 /** Interval to look for new controllers while none is connected */
-const int IDLE_POLL_RATE = 250;
+const int IDLE_POLL_RATE = 500;
 
 std::string joystickGuid(SDL_JoystickGUID guid)
 {
@@ -224,6 +224,7 @@ void App::addController(int index)
             // Games would receive everything twice if they see both controllers
             if (m_options.grab || controller.device->pad())
                 controller.grabbed = grabber.grab(controller.name);
+            controller.wakesUp = grabber.hasNewDevice();
             m_controllers[id] = std::move(controller);
             updateDescriptors();
             return;
@@ -295,10 +296,14 @@ bool App::isOwnPad(int index)
         SDL_JoystickGetDeviceProductVersion(index) != PAD_VERSION)
         return false;
 
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+    const char *path = SDL_JoystickPathForIndex(index);
+#else
     // Available since SDL 2.24. Searching for it allows to use the same binary with older versions.
     using PathForIndex = const char *(*)(int);
     static const auto pathForIndex = reinterpret_cast<PathForIndex>(::dlsym(RTLD_DEFAULT, "SDL_JoystickPathForIndex"));
     const char *path = pathForIndex ? pathForIndex(index) : nullptr;
+#endif
     if (path)
     {
         bool complete = true;
@@ -321,8 +326,12 @@ bool App::isOwnPad(int index)
 
 void App::updateDescriptors()
 {
-    const std::set<int> descriptors = openDescriptors(EVENT_DEVICES);
-    m_inputDescriptors.assign(descriptors.begin(), descriptors.end());
+    m_inputDescriptors.clear();
+    for (const int descriptor : openDescriptors(EVENT_DEVICES))
+    {
+        if (!isMotionSensor(descriptor))
+            m_inputDescriptors.push_back(descriptor);
+    }
 }
 
 void App::updateRumble(Controller &controller)
@@ -447,8 +456,7 @@ bool App::processEvents()
 void App::update(Millis now)
 {
     m_context.now = now;
-    // Some devices also have motion sensors. SDL opens them, but does not read their data. They
-    // would wake us up all the time.
+    // Data that SDL does not read would wake us up all the time
     const bool received = processEvents();
     m_ignoreInputDescriptors = m_wokenByInput && !received;
     m_wokenByInput = false;
@@ -481,15 +489,18 @@ void App::wait()
 
 int App::waitTime() const
 {
-    if (m_controllers.empty() && m_context.deadline() == NEVER)
-        return IDLE_POLL_RATE;
-
+    // New controllers are only noticed by looking for them
+    int limit = m_ignoreInputDescriptors ? m_options.pollRate : IDLE_POLL_RATE;
     Millis next = m_context.deadline();
     for (const auto &item : m_controllers)
+    {
         next = std::min({next, item.second.device->deadline(), item.second.rumbleRefresh});
+        if (!item.second.wakesUp)
+            limit = m_options.pollRate;
+    }
     if (next == NEVER)
-        return m_options.pollRate;
-    return static_cast<int>(std::clamp<Millis>(next - m_context.now, 1, m_options.pollRate));
+        return limit;
+    return static_cast<int>(std::clamp<Millis>(next - m_context.now, 1, limit));
 }
 
 } // namespace amx

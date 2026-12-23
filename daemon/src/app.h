@@ -100,6 +100,8 @@ class App
         std::string name;
         std::string guid;
         std::unique_ptr<Mapper> device;
+        /** False if the controller has to be checked regularly, for example with HIDAPI */
+        bool wakesUp = false;
         /** True if other programs do not receive its input */
         bool grabbed = false;
         Rumble rumble;

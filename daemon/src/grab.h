@@ -28,6 +28,9 @@ std::set<int> openDescriptors(const std::string &prefix);
 /** File descriptors of the kernel's input devices start with this path */
 const char EVENT_DEVICES[] = "/dev/input/event";
 
+/** @returns true for motion sensors, they have own input devices which send data all the time */
+bool isMotionSensor(int descriptor);
+
 /**
  * @brief Sleeps until one of the descriptors has new data.
  * @param timeout Maximal time in milliseconds
@@ -47,6 +50,9 @@ class InputGrabber
 {
   public:
     InputGrabber();
+    /** @returns true if the kernel wakes us up as soon as the controller has new input */
+    bool hasNewDevice() const;
+
     /** @returns false if no device could be reserved, the reason is logged */
     bool grab(const std::string &controllerName) const;
 
