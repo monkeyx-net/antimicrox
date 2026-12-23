@@ -1151,6 +1151,39 @@ void testPadLayouts()
     CHECK(!loadGptkConfig(writeProfile("[controls]\na = b\n", "test.gptk")).usesPad);
 }
 
+void testGptkGlobalFile()
+{
+    const std::string global = writeProfile("repeat_delay = 300\n[config:other]\nrepeat_rate = 99\nmouse_delay = 99\n"
+                                            "[config: My Game]\ncontrols = second\nmouse_delay = 40\n"
+                                            "[controls]\nb = g\n[strange]\na = b\n",
+                                            "global.ini");
+    const std::string content = "[config]\nrepeat_delay = 200\nrepeat_rate = 50\n[config:MY GAME]\nrepeat_rate = 70\n"
+                                "[config:other]\nrepeat_rate = 80\n[controls]\na = a\nb = b\n[controls:second]\n"
+                                "overlay = controls\na = c\n";
+    const std::string file = writeProfile(content, "test.gptk");
+
+    const GptkConfig plain = loadGptkConfig(file);
+    CHECK(plain.repeatDelay == 200 && plain.repeatInterval == 50 && plain.initial == &plain.states.at("controls"));
+    CHECK(plain.warnings.size() == 1);
+
+    const GptkConfig config = loadGptkConfig(file, {global, "my game"});
+    CHECK(config.repeatDelay == 300 && config.repeatInterval == 70 && config.mouseDelay == 40);
+    CHECK(config.initial == &config.states.at("second"));
+    CHECK(config.states.at("controls").inputs[GptkB].code == KEY_G);
+    CHECK(config.warnings.size() == 1 && config.warnings[0].compare(0, global.size(), global) == 0);
+
+    // The keys with "_hk" are still converted if the global file has sections with controls
+    const GptkConfig simple = loadGptkConfig(writeProfile("overlay = clear\na_hk = x\n", "test.gptk"), {global, ""});
+    CHECK(simple.states.count("hk_hotkey") == 1 && simple.repeatDelay == 300);
+    CHECK(loadGptkConfig(writeProfile("a = b\n", "test.gptk"), {global, ""}).repeatDelay == 500);
+    CHECK(loadGptkConfig(XBOX_PROFILE, {global, ""}).repeatDelay == 500);
+
+    EXPECT(gptkGameName("Game.X86_64"), "Game");
+    EXPECT(gptkGameName("game.64"), "game");
+    EXPECT(gptkGameName("game.sh"), "game.sh");
+    EXPECT(gptkGameName(".arm"), ".arm");
+}
+
 void testRumble()
 {
     RumbleMixer mixer;
@@ -1402,6 +1435,7 @@ int main()
                                                                                TEST(testGptkText),
                                                                                TEST(testGptkFiles),
                                                                                TEST(testPadLayouts),
+                                                                               TEST(testGptkGlobalFile),
                                                                                TEST(testRumble),
                                                                                TEST(testWaitForInput),
                                                                                TEST(testSdlPads),

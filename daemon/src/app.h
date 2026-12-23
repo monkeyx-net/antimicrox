@@ -17,6 +17,7 @@
 #pragma once
 
 #include "context.h"
+#include "gptkconfig.h"
 #include "mapper.h"
 
 #include <SDL.h>
@@ -39,6 +40,8 @@ struct Options
 {
     std::vector<Assignment> assignments;
     int startSet = 0;
+    /** Only for files of gptokeyb2 */
+    GptkEnvironment gptk;
     int pollRate = 10;
     int mouseRate = 5;
     int screenWidth = 0;

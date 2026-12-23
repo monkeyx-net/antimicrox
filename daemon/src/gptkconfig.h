@@ -192,6 +192,18 @@ struct GptkConfig
     GptkConfig &operator=(const GptkConfig &) = delete;
 };
 
+/** @brief Settings which do not belong to a single file. */
+struct GptkEnvironment
+{
+    /** Read after files of gptokeyb2 and overrides them, can be empty */
+    std::string globalFile;
+    /** Sections like [config:NAME] are only used for this game */
+    std::string game;
+};
+
+/** @returns name of the program without suffixes like ".x86_64", same as in gptokeyb2 */
+std::string gptkGameName(const std::string &program);
+
 /** Can be used instead of a path, passes everything to a virtual Xbox controller */
 const char XBOX_PROFILE[] = "virtual Xbox controller";
 
@@ -206,6 +218,6 @@ bool isGptkFile(const std::string &path);
  * The HOTKEY environment variable selects the hotkey, same as for these programs.
  * @throws std::runtime_error if the file is not usable
  */
-GptkConfig loadGptkConfig(const std::string &path);
+GptkConfig loadGptkConfig(const std::string &path, const GptkEnvironment &environment = {});
 
 } // namespace amx

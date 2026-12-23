@@ -136,7 +136,7 @@ App::App(const Options &options, Output &output)
         std::vector<std::string> warnings;
         if (isGptkFile(assignment.profile))
         {
-            const GptkConfig config = loadGptkConfig(assignment.profile);
+            const GptkConfig config = loadGptkConfig(assignment.profile, m_options.gptk);
             warnings = config.warnings;
             hidesControllers |= config.usesPad;
         } else
@@ -248,7 +248,7 @@ bool App::setProfile(Controller &controller, std::string path, int startSet)
         std::unique_ptr<GptkConfig> config;
         Profile profile;
         if (isGptkFile(path))
-            config = std::make_unique<GptkConfig>(loadGptkConfig(path));
+            config = std::make_unique<GptkConfig>(loadGptkConfig(path, m_options.gptk));
         else
             profile = loadProfile(path);
         const bool wanted = config || profile.gameController;

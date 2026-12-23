@@ -88,6 +88,10 @@ void printHelp()
               "  -q, --quit-program NAME       Close this program and quit with Start + Select\n"
               "      --quit-hotkey BUTTONS     Use other buttons to quit, for example guide or\n"
               "                                l1+r1+start, works without --quit-program as well\n"
+              "      --game NAME               Use the sections [config:NAME] of gptokeyb2 files, default\n"
+              "                                is the program of --quit-program\n"
+              "      --global-config FILE      Overrides settings of all gptokeyb2 files or none, default\n"
+              "                                is ~/.config/gptokeyb2.ini\n"
               "      --bundled-sdl             Use the SDL inside of this program instead of the one of\n"
               "                                the system, needs less memory\n"
               "      --screen WxH              Screen size used by the spring mouse mode\n"
@@ -114,6 +118,18 @@ int parseNumber(const char *text, const char *option, int minimum, int maximum)
     return static_cast<int>(value);
 }
 
+/** @param option Value of --global-config or an empty string */
+std::string findGlobalConfig(const std::string &option)
+{
+    if (option == "none")
+        return "";
+    if (!option.empty())
+        return option;
+    const char *home = std::getenv("HOME");
+    const std::string path = std::string(home ? home : "") + "/.config/gptokeyb2.ini";
+    return home && access(path.c_str(), R_OK) == 0 ? path : "";
+}
+
 LogLevel parseLogLevel(const std::string &name)
 {
     if (name == "none")
@@ -129,12 +145,16 @@ LogLevel parseLogLevel(const std::string &name)
     throw std::invalid_argument("Unknown log level \"" + name + "\"");
 }
 
-int checkProfile(const std::string &path)
+int checkProfile(const std::string &path, const GptkEnvironment &environment)
 {
     if (isGptkFile(path))
     {
-        const GptkConfig config = loadGptkConfig(path);
+        const GptkConfig config = loadGptkConfig(path, environment);
         std::printf("%s: valid %s configuration\n", path.c_str(), config.classic ? "gptokeyb" : "gptokeyb2");
+        if (!config.classic && !environment.globalFile.empty())
+            std::printf("  global settings: %s\n", environment.globalFile.c_str());
+        if (!config.classic && !environment.game.empty())
+            std::printf("  game: %s\n", environment.game.c_str());
         for (const std::string &warning : config.warnings)
             std::printf("  warning: %s\n", warning.c_str());
         return EXIT_SUCCESS;
@@ -195,7 +215,9 @@ int parseAndRun(int argc, char **argv)
         Check,
         Level,
         QuitHotkey,
-        BundledSdl
+        BundledSdl,
+        Game,
+        GlobalConfig
     };
     static const option LONG_OPTIONS[] = {{"profile", required_argument, nullptr, 'p'},
                                           {"profile-controller", required_argument, nullptr, 'c'},
@@ -205,6 +227,8 @@ int parseAndRun(int argc, char **argv)
                                           {"grab", no_argument, nullptr, 'g'},
                                           {"quit-program", required_argument, nullptr, 'q'},
                                           {"quit-hotkey", required_argument, nullptr, QuitHotkey},
+                                          {"game", required_argument, nullptr, Game},
+                                          {"global-config", required_argument, nullptr, GlobalConfig},
                                           {"bundled-sdl", no_argument, nullptr, BundledSdl},
                                           {"screen", required_argument, nullptr, Screen},
                                           {"poll-rate", required_argument, nullptr, PollRate},
@@ -221,6 +245,8 @@ int parseAndRun(int argc, char **argv)
     if (access(ANTIMICROX_MAPPINGS, R_OK) == 0)
         options.mappings = ANTIMICROX_MAPPINGS;
     std::string quitProgram;
+    std::string checkedFile;
+    std::string globalConfig;
     bool bundledSdl = false;
     bool dryRun = false;
     bool list = false;
@@ -283,7 +309,14 @@ int parseAndRun(int argc, char **argv)
             list = true;
             break;
         case Check:
-            return checkProfile(optarg);
+            checkedFile = optarg;
+            break;
+        case Game:
+            options.gptk.game = optarg;
+            break;
+        case GlobalConfig:
+            globalConfig = optarg;
+            break;
         case Level:
             setLogLevel(parseLogLevel(optarg));
             break;
@@ -297,6 +330,12 @@ int parseAndRun(int argc, char **argv)
             return EXIT_FAILURE; // getopt has already printed the reason
         }
     }
+
+    if (options.gptk.game.empty())
+        options.gptk.game = gptkGameName(quitProgram);
+    options.gptk.globalFile = findGlobalConfig(globalConfig);
+    if (!checkedFile.empty())
+        return checkProfile(checkedFile, options.gptk);
 
     std::string error;
     if (sdl::isBundled() && !bundledSdl && !sdl::useSystemSdl(error))

@@ -269,22 +269,26 @@ int parseNumber(const std::string &text, int minimum, int maximum, int fallback)
     return static_cast<int>(std::clamp<long>(value, minimum, maximum));
 }
 
+std::string readFile(const std::string &path)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        throw std::runtime_error("Could not open " + path);
+    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (startsWith(content, "\xEF\xBB\xBF"))
+        content.erase(0, 3);
+    return content;
+}
+
 class Parser
 {
   public:
-    explicit Parser(const std::string &path)
+    Parser(const std::string &path, const GptkEnvironment &environment)
+        : m_game(lower(environment.game))
     {
         m_config.path = path;
-        std::string content = "[controls]\noverlay = xbox\n";
-        if (path != XBOX_PROFILE)
-        {
-            std::ifstream file(path, std::ios::binary);
-            if (!file)
-                throw std::runtime_error("Could not open " + path);
-            content.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-        }
-        if (startsWith(content, "\xEF\xBB\xBF"))
-            content.erase(0, 3);
+        const bool isFile = path != XBOX_PROFILE;
+        const std::string content = isFile ? readFile(path) : "[controls]\noverlay = xbox\n";
 
         m_config.characterSets = {
             {"basic", "ABCDEFGHIJKLMNOPQRSTUVWXYZ .,-_() 0123456789 "},
@@ -305,6 +309,9 @@ class Parser
             readSections(entries);
         if (!m_used)
             throw std::runtime_error(path + " is neither an AntiMicroX profile nor a gptokeyb configuration");
+        // The first gptokeyb has no global file and uses other units for the same options
+        if (isFile && !m_config.classic && !environment.globalFile.empty())
+            readGlobalFile(environment.globalFile);
         connectStates();
     }
 
@@ -321,8 +328,9 @@ class Parser
 
     GptkState &mainState() { return m_config.states[MAIN_STATE]; }
 
-    void warn(const std::string &message)
+    void warn(const std::string &text)
     {
+        const std::string message = m_source.empty() ? text : m_source + ": " + text;
         if (std::find(m_config.warnings.begin(), m_config.warnings.end(), message) == m_config.warnings.end())
             m_config.warnings.push_back(message);
     }
@@ -463,6 +471,33 @@ class Parser
     void readSections(const std::vector<Entry> &entries)
     {
         std::vector<Entry> hotkeyEntries;
+        const bool hasControls = readSectionEntries(entries, hotkeyEntries);
+        if (hasControls || hotkeyEntries.empty())
+            return;
+        readStateEntry(mainState(), "hotkey", {"hold_state", HOTKEY_STATE}, false);
+        GptkState &state = m_config.states[HOTKEY_STATE];
+        overlay(state, "parent");
+        for (const Entry &entry : hotkeyEntries)
+            readStateEntry(state, entry.name.substr(0, entry.name.size() - 3), split(removeComment(entry.value)), false);
+    }
+
+    void readGlobalFile(const std::string &path)
+    {
+        m_source = path;
+        std::vector<Entry> entries = parseLines(readFile(path));
+        for (Entry &entry : entries)
+        {
+            if (entry.section.empty())
+                entry.section = "config";
+        }
+        std::vector<Entry> hotkeyEntries;
+        readSectionEntries(entries, hotkeyEntries);
+        m_source.clear();
+    }
+
+    /** @returns true if there was at least one section with controls */
+    bool readSectionEntries(const std::vector<Entry> &entries, std::vector<Entry> &hotkeyEntries)
+    {
         bool hasControls = false;
         for (const Entry &entry : entries)
         {
@@ -474,7 +509,14 @@ class Parser
                 // Sections without any usable entry can be the target of other states as well
                 m_config.states[stateKey(entry.section)];
             }
-            if (!controls && !entry.section.empty() && entry.section != "config")
+            const bool gameSection = startsWith(entry.section, "config:");
+            if (gameSection && trim(entry.section.substr(7)) != m_game)
+            {
+                if (m_game.empty())
+                    warn("Sections for single games are not used without --game or --quit-program");
+                continue;
+            }
+            if (!controls && !gameSection && !entry.section.empty() && entry.section != "config")
             {
                 warn("Section [" + entry.section + "] is not used");
                 continue;
@@ -482,7 +524,7 @@ class Parser
             if (words.empty())
                 continue;
 
-            if (entry.section == "config")
+            if (entry.section == "config" || gameSection)
                 readOption(entry.name, words);
             else if (entry.section.empty() && endsWith(entry.name, "_hk"))
                 hotkeyEntries.push_back(entry);
@@ -490,14 +532,7 @@ class Parser
                 readStateEntry(m_config.states[controls ? stateKey(entry.section) : MAIN_STATE], entry.name, words,
                                !controls);
         }
-
-        if (hasControls || hotkeyEntries.empty())
-            return;
-        readStateEntry(mainState(), "hotkey", {"hold_state", HOTKEY_STATE}, false);
-        GptkState &state = m_config.states[HOTKEY_STATE];
-        overlay(state, "parent");
-        for (const Entry &entry : hotkeyEntries)
-            readStateEntry(state, entry.name.substr(0, entry.name.size() - 3), split(removeComment(entry.value)), false);
+        return hasControls;
     }
 
     /** @param options true if the section can contain options as well */
@@ -862,6 +897,10 @@ class Parser
     GptkConfig m_config;
     std::vector<int> m_hotkeys;
     std::string m_initial = MAIN_STATE;
+    /** Lower case */
+    std::string m_game;
+    /** Current file if it is not the main one, only for messages */
+    std::string m_source;
     /** True if there was at least one known entry */
     bool m_used = false;
 };
@@ -883,6 +922,20 @@ bool isGptkFile(const std::string &path)
     return file && character != '<';
 }
 
-GptkConfig loadGptkConfig(const std::string &path) { return Parser(path).take(); }
+std::string gptkGameName(const std::string &program)
+{
+    static const char *SUFFIXES[] = {".x86_64", ".x86", ".aarch64", ".arm64", ".armhf", ".arm", ".32", ".64"};
+    for (const std::string suffix : SUFFIXES)
+    {
+        if (program.size() > suffix.size() && endsWith(lower(program), suffix))
+            return program.substr(0, program.size() - suffix.size());
+    }
+    return program;
+}
+
+GptkConfig loadGptkConfig(const std::string &path, const GptkEnvironment &environment)
+{
+    return Parser(path, environment).take();
+}
 
 } // namespace amx

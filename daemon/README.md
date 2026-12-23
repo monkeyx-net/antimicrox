@@ -58,9 +58,29 @@ Not supported:
 
 - text input that is enabled by environment variables like `TEXTINPUTINTERACTIVE` or `TEXTINPUTPRESET`
 - `exclusive`, use `--grab`
-- sections for a single game (`[config:game]`) and the global file `~/.config/gptokeyb2.ini`
 
 `mouse_wheel_up` scrolls down and `mouse_wheel_down` scrolls up. This is what gptokeyb2 does, so existing files keep their direction. `--startSet` and `--mouse-rate` have no effect for these files.
+
+### Settings for all games and for single games
+
+Settings in `~/.config/gptokeyb2.ini` override the ones of every file that follows the rules of gptokeyb2:
+
+    [config]                    # all games
+    deadzone = 2000
+
+    [config:doom]               # only this game
+    mouse_scale = 3000
+    controls = shooter          # layout to start with
+
+    [controls:shooter]
+    overlay = controls
+    r2 = mouse_left
+
+- `[config:NAME]` can be used in the file of the game as well. The name is the program of `--quit-program` without suffixes like `.x86_64` or the value of `--game`, upper and lower case do not matter.
+- These sections contain options and not buttons. Use `controls` to select a layout with other buttons.
+- `--global-config FILE` uses another file and `--global-config none` ignores it. `--check FILE --game NAME` shows what is used.
+- Files that follow the rules of the first gptokeyb ignore the global file because their numbers have a different meaning. Move their content below the line `[controls]` to change this, options belong to `[config]`.
+- gptokeyb2 uses all but the first line of sections for other games by mistake, antimicroxd does not.
 
 ### Virtual Xbox controller
 
