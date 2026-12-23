@@ -19,6 +19,7 @@
 #include "log.h"
 #include "process.h"
 #include "profile.h"
+#include "sdl.h"
 #include "traceoutput.h"
 #include "uinputoutput.h"
 
@@ -87,6 +88,8 @@ void printHelp()
               "  -q, --quit-program NAME       Close this program and quit with Start + Select\n"
               "      --quit-hotkey BUTTONS     Use other buttons to quit, for example guide or\n"
               "                                l1+r1+start, works without --quit-program as well\n"
+              "      --bundled-sdl             Use the SDL inside of this program instead of the one of\n"
+              "                                the system, needs less memory\n"
               "      --screen WxH              Screen size used by the spring mouse mode\n"
               "      --poll-rate MS            Time between checks of controllers that do not report\n"
               "                                new input on their own (1-100, default 10)\n"
@@ -153,7 +156,7 @@ int listControllers(const std::string &mappings)
                     info.gameController ? "game controller" : "joystick");
     if (controllers.empty())
         std::puts("No controllers found");
-    SDL_Quit();
+    sdl::Quit();
     return EXIT_SUCCESS;
 }
 
@@ -191,7 +194,8 @@ int parseAndRun(int argc, char **argv)
         MouseRate,
         Check,
         Level,
-        QuitHotkey
+        QuitHotkey,
+        BundledSdl
     };
     static const option LONG_OPTIONS[] = {{"profile", required_argument, nullptr, 'p'},
                                           {"profile-controller", required_argument, nullptr, 'c'},
@@ -201,6 +205,7 @@ int parseAndRun(int argc, char **argv)
                                           {"grab", no_argument, nullptr, 'g'},
                                           {"quit-program", required_argument, nullptr, 'q'},
                                           {"quit-hotkey", required_argument, nullptr, QuitHotkey},
+                                          {"bundled-sdl", no_argument, nullptr, BundledSdl},
                                           {"screen", required_argument, nullptr, Screen},
                                           {"poll-rate", required_argument, nullptr, PollRate},
                                           {"mouse-rate", required_argument, nullptr, MouseRate},
@@ -216,6 +221,7 @@ int parseAndRun(int argc, char **argv)
     if (access(ANTIMICROX_MAPPINGS, R_OK) == 0)
         options.mappings = ANTIMICROX_MAPPINGS;
     std::string quitProgram;
+    bool bundledSdl = false;
     bool dryRun = false;
     bool list = false;
 
@@ -252,6 +258,11 @@ int parseAndRun(int argc, char **argv)
         case QuitHotkey:
             options.quitHotkey = parseHotkey(optarg);
             break;
+        case BundledSdl:
+            if (!sdl::isBundled())
+                throw std::invalid_argument("--bundled-sdl is not available, this program was built without own SDL");
+            bundledSdl = true;
+            break;
         case Screen: {
             char rest = '\0';
             if (std::sscanf(optarg, "%dx%d%c", &options.screenWidth, &options.screenHeight, &rest) != 2 ||
@@ -286,6 +297,11 @@ int parseAndRun(int argc, char **argv)
             return EXIT_FAILURE; // getopt has already printed the reason
         }
     }
+
+    std::string error;
+    if (sdl::isBundled() && !bundledSdl && !sdl::useSystemSdl(error))
+        logMessage(LogLevel::Warning, "Using the bundled SDL, the one of the system can not be used: " + error);
+    logMessage(LogLevel::Debug, "SDL " + sdl::version());
 
     if (list)
         return listControllers(options.mappings);

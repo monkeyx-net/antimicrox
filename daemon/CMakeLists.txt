@@ -63,6 +63,14 @@ else()
     set(DAEMON_SDL2 PkgConfig::DAEMON_SDL2_PKG)
 endif()
 
+option(BUNDLED_SDL "Link a static SDL, but prefer the one of the system at runtime" OFF)
+if(BUNDLED_SDL)
+    if(NOT TARGET SDL2::SDL2-static)
+        message(FATAL_ERROR "BUNDLED_SDL needs a static SDL2")
+    endif()
+    set(DAEMON_SDL2 SDL2::SDL2-static)
+endif()
+
 find_package(pugixml CONFIG QUIET)
 if(TARGET pugixml::pugixml)
     set(DAEMON_PUGIXML pugixml::pugixml)
@@ -87,10 +95,14 @@ add_library(antimicroxd_core STATIC
     src/mouse.cpp
     src/process.cpp
     src/profile.cpp
+    src/sdl.cpp
     src/virtualpad.cpp
 )
 target_include_directories(antimicroxd_core PUBLIC src)
 target_compile_definitions(antimicroxd_core PUBLIC SDL_MAIN_HANDLED)
+if(BUNDLED_SDL)
+    target_compile_definitions(antimicroxd_core PRIVATE ANTIMICROX_BUNDLED_SDL)
+endif()
 target_link_libraries(antimicroxd_core PUBLIC ${DAEMON_SDL2} ${DAEMON_PUGIXML} ${CMAKE_DL_LIBS})
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
     target_link_libraries(antimicroxd_core PUBLIC stdc++fs)

@@ -3,9 +3,10 @@
 #   daemon/package-arm.sh OUTPUT_DIRECTORY [aarch64] [armhf]
 #
 # Needs cmake, curl, python3 with venv and pip.
-# The programs only need glibc 2.17 or newer. They contain a version of SDL that
-# supports nothing but controllers. It needs much less memory than the one of
-# the device, which also loads libraries for sound and graphics.
+# The programs only need glibc 2.17 or newer. They use the SDL of the device (2.0.9
+# or newer). With --bundled-sdl they use their own copy which supports nothing but
+# controllers and needs much less memory, because it does not load libraries for
+# sound and graphics.
 set -eu
 
 ZIG_VERSION=0.17.1
@@ -93,7 +94,7 @@ CMAKE
         { tail -20 "$DIR/sdl.log" >&2; exit 1; }
     cmake -S "$SOURCE" -B "$DIR/build" \
         -DCMAKE_TOOLCHAIN_FILE="$DIR/toolchain.cmake" -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_EXE_LINKER_FLAGS="-s -Wl,--gc-sections" -DWITH_TESTS="${WITH_TESTS:-OFF}" >/dev/null
+        -DCMAKE_EXE_LINKER_FLAGS="-s -Wl,--gc-sections" -DBUNDLED_SDL=ON -DWITH_TESTS="${WITH_TESTS:-OFF}" >/dev/null
     cmake --build "$DIR/build" --parallel "$(getconf _NPROCESSORS_ONLN)"
     cp "$DIR/build/antimicroxd" "$PACKAGE_DIR/antimicroxd.$ARCH"
 done

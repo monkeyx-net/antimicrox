@@ -18,14 +18,14 @@ The installation contains a list of controller mappings and an udev rule that gi
 
     daemon/package-arm.sh build-arm
 
-This creates `build-arm/antimicroxd-arm.tar.gz` with programs for 64-bit (`aarch64`) and 32-bit (`armhf`) systems on any x86_64 computer. They need nothing but glibc 2.17 or newer from the system of the device and do not have to be installed:
+This creates `build-arm/antimicroxd-arm.tar.gz` with programs for 64-bit (`aarch64`) and 32-bit (`armhf`) systems on any x86_64 computer. They need glibc 2.17 or newer and do not have to be installed:
 
     chmod +x antimicroxd.aarch64
     ./antimicroxd.aarch64 --mappings gamecontrollerdb.txt --list
 
 - `uname -m` shows the type of the kernel. Some devices combine a 64-bit kernel with 32-bit programs, use `armhf` if the other one fails with "not found".
 - Most handheld systems already set `SDL_GAMECONTROLLERCONFIG` for their built-in controls or have their own mapping file, `--mappings` is not needed then.
-- The programs contain a small version of SDL that only supports controllers. They need about a third of the memory, because the SDL of most systems also loads libraries for sound and graphics. If the controls only work with the modified SDL of your device, build antimicroxd there as described above.
+- The programs use the SDL of the device (2.0.9 or newer) because it may be adapted to the hardware. `--bundled-sdl` selects their own small copy that only supports controllers. It needs about a third of the memory, because the SDL of most systems also loads libraries for sound and graphics. It is also used, with a warning, if the device has no suitable SDL. `--log-level debug` shows the version.
 - `/dev/uinput` has to be accessible. Many handhelds run everything as root, otherwise use `sudo` or the udev rule.
 
 ## Usage
@@ -156,4 +156,5 @@ Behaves differently:
 - `gptkdevice` replaces `device`, `button` and `mouse` for files of gptokeyb, `mapper` is the common interface
 - `virtualpad` describes the virtual Xbox controller and calculates the vibration, `uinputpad` implements it
 - `app` connects SDL with the devices, it is the only part that depends on SDL
+- `sdl` selects the SDL of the system or the bundled one
 - `output` is the interface for generated events, implemented by `uinputoutput` and `traceoutput`

@@ -19,10 +19,10 @@
 #include "gptkdevice.h"
 #include "grab.h"
 #include "log.h"
+#include "sdl.h"
 
 #include <algorithm>
 #include <cstdlib>
-#include <dlfcn.h>
 #include <fstream>
 #include <glob.h>
 #include <sstream>
@@ -38,15 +38,15 @@ const int IDLE_POLL_RATE = 500;
 std::string joystickGuid(SDL_JoystickGUID guid)
 {
     char text[33];
-    SDL_JoystickGetGUIDString(guid, text, sizeof(text));
+    sdl::JoystickGetGUIDString(guid, text, sizeof(text));
     return text;
 }
 
 ControllerInfo describe(int index)
 {
-    const bool gameController = SDL_IsGameController(index) == SDL_TRUE;
-    const char *name = gameController ? SDL_GameControllerNameForIndex(index) : SDL_JoystickNameForIndex(index);
-    return {index + 1, name ? name : "Unknown controller", joystickGuid(SDL_JoystickGetDeviceGUID(index)), gameController};
+    const bool gameController = sdl::IsGameController(index) == SDL_TRUE;
+    const char *name = gameController ? sdl::GameControllerNameForIndex(index) : sdl::JoystickNameForIndex(index);
+    return {index + 1, name ? name : "Unknown controller", joystickGuid(sdl::JoystickGetDeviceGUID(index)), gameController};
 }
 
 bool matches(const Assignment &assignment, const ControllerInfo &info)
@@ -85,7 +85,7 @@ int findButton(const std::string &name, bool gameController)
     static const std::map<std::string, std::string> ALIASES = {
         {"select", "back"}, {"l1", "leftshoulder"}, {"r1", "rightshoulder"}, {"l3", "leftstick"}, {"r3", "rightstick"}};
     const auto alias = ALIASES.find(name);
-    return SDL_GameControllerGetButtonFromString(alias == ALIASES.end() ? name.c_str() : alias->second.c_str());
+    return sdl::GameControllerGetButtonFromString(alias == ALIASES.end() ? name.c_str() : alias->second.c_str());
 }
 
 } // namespace
@@ -106,21 +106,21 @@ std::vector<std::string> parseHotkey(const std::string &text)
 
 void App::initialize(const std::string &mappings)
 {
-    SDL_SetMainReady();
-    SDL_SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
-    SDL_SetHint("SDL_NO_SIGNAL_HANDLERS", "1");
-    if (SDL_Init(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0)
-        throw std::runtime_error("Could not initialize SDL: " + std::string(SDL_GetError()));
+    sdl::SetMainReady();
+    sdl::SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+    sdl::SetHint("SDL_NO_SIGNAL_HANDLERS", "1");
+    if (sdl::Init(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0)
+        throw std::runtime_error("Could not initialize SDL: " + std::string(sdl::GetError()));
 
-    if (!mappings.empty() && SDL_GameControllerAddMappingsFromFile(mappings.c_str()) < 0)
-        logMessage(LogLevel::Warning, "Could not load controller mappings: " + std::string(SDL_GetError()));
+    if (!mappings.empty() && sdl::GameControllerAddMappingsFromRW(sdl::RWFromFile(mappings.c_str(), "rb"), 1) < 0)
+        logMessage(LogLevel::Warning, "Could not load controller mappings: " + std::string(sdl::GetError()));
 }
 
 std::vector<ControllerInfo> App::listControllers()
 {
     std::vector<ControllerInfo> result;
-    SDL_JoystickUpdate();
-    for (int i = 0; i < SDL_NumJoysticks(); i++)
+    sdl::JoystickUpdate();
+    for (int i = 0; i < sdl::NumJoysticks(); i++)
         result.push_back(describe(i));
     return result;
 }
@@ -155,7 +155,7 @@ App::App(const Options &options, Output &output)
 
     // HIDAPI bypasses the input devices of the kernel, they could not be reserved
     if (hidesControllers)
-        SDL_SetHint("SDL_JOYSTICK_HIDAPI", "0");
+        sdl::SetHint("SDL_JOYSTICK_HIDAPI", "0");
     initialize(m_options.mappings);
 }
 
@@ -165,11 +165,11 @@ App::~App()
     {
         item.second.device.reset(); // releases all keys
         if (item.second.gameController)
-            SDL_GameControllerClose(item.second.gameController);
+            sdl::GameControllerClose(item.second.gameController);
         else
-            SDL_JoystickClose(item.second.joystick);
+            sdl::JoystickClose(item.second.joystick);
     }
-    SDL_Quit();
+    sdl::Quit();
 }
 
 void App::addController(int index)
@@ -205,19 +205,19 @@ void App::addController(int index)
         controller.guid = info.guid;
         if (wanted)
         {
-            controller.gameController = SDL_GameControllerOpen(index);
-            controller.joystick = SDL_GameControllerGetJoystick(controller.gameController);
+            controller.gameController = sdl::GameControllerOpen(index);
+            controller.joystick = sdl::GameControllerGetJoystick(controller.gameController);
         } else
         {
-            controller.joystick = SDL_JoystickOpen(index);
+            controller.joystick = sdl::JoystickOpen(index);
         }
         if (!controller.joystick)
         {
-            logMessage(LogLevel::Error, "Could not open " + info.name + ": " + SDL_GetError());
+            logMessage(LogLevel::Error, "Could not open " + info.name + ": " + sdl::GetError());
             return;
         }
 
-        const SDL_JoystickID id = SDL_JoystickInstanceID(controller.joystick);
+        const SDL_JoystickID id = sdl::JoystickInstanceID(controller.joystick);
         if (m_controllers.count(id) == 0 && setProfile(controller, assignment->profile, m_options.startSet))
         {
             resolveQuitHotkey(controller);
@@ -231,9 +231,9 @@ void App::addController(int index)
         }
         // Closing only decreases the usage counter if it was already open
         if (controller.gameController)
-            SDL_GameControllerClose(controller.gameController);
+            sdl::GameControllerClose(controller.gameController);
         else
-            SDL_JoystickClose(controller.joystick);
+            sdl::JoystickClose(controller.joystick);
     } catch (const std::exception &error)
     {
         logMessage(LogLevel::Error, error.what());
@@ -273,10 +273,10 @@ bool App::setProfile(Controller &controller, std::string path, int startSet)
         controller.device = std::move(device); // releases all keys of the previous one
         if (!controller.gameController)
         {
-            for (int i = 0; i < SDL_JoystickNumAxes(controller.joystick); i++)
+            for (int i = 0; i < sdl::JoystickNumAxes(controller.joystick); i++)
             {
                 Sint16 value = 0;
-                if (SDL_JoystickGetAxisInitialState(controller.joystick, i, &value))
+                if (sdl::JoystickGetAxisInitialState(controller.joystick, i, &value))
                     controller.device->setInitialAxis(i, value);
             }
         }
@@ -292,18 +292,11 @@ bool App::setProfile(Controller &controller, std::string path, int startSet)
 /** The virtual controller looks like a real one, using it as input would cause an endless loop. */
 bool App::isOwnPad(int index)
 {
-    if (SDL_JoystickGetDeviceVendor(index) != PAD_VENDOR || SDL_JoystickGetDeviceProduct(index) != PAD_PRODUCT ||
-        SDL_JoystickGetDeviceProductVersion(index) != PAD_VERSION)
+    if (sdl::JoystickGetDeviceVendor(index) != PAD_VENDOR || sdl::JoystickGetDeviceProduct(index) != PAD_PRODUCT ||
+        sdl::JoystickGetDeviceProductVersion(index) != PAD_VERSION)
         return false;
 
-#if SDL_VERSION_ATLEAST(2, 24, 0)
-    const char *path = SDL_JoystickPathForIndex(index);
-#else
-    // Available since SDL 2.24. Searching for it allows to use the same binary with older versions.
-    using PathForIndex = const char *(*)(int);
-    static const auto pathForIndex = reinterpret_cast<PathForIndex>(::dlsym(RTLD_DEFAULT, "SDL_JoystickPathForIndex"));
-    const char *path = pathForIndex ? pathForIndex(index) : nullptr;
-#endif
+    const char *path = sdl::JoystickPathForIndex ? sdl::JoystickPathForIndex(index) : nullptr;
     if (path)
     {
         bool complete = true;
@@ -343,8 +336,8 @@ void App::updateRumble(Controller &controller)
     const bool active = rumble.strong > 0 || rumble.weak > 0;
     if (rumble == controller.rumble && (!active || m_context.now < controller.rumbleRefresh))
         return;
-    SDL_JoystickRumble(controller.joystick, static_cast<Uint16>(rumble.strong), static_cast<Uint16>(rumble.weak),
-                       active ? static_cast<Uint32>(DURATION) : 0);
+    sdl::JoystickRumble(controller.joystick, static_cast<Uint16>(rumble.strong), static_cast<Uint16>(rumble.weak),
+                        active ? static_cast<Uint32>(DURATION) : 0);
     controller.rumble = rumble;
     controller.rumbleRefresh = active ? m_context.now + DURATION / 2 : NEVER;
 }
@@ -370,9 +363,9 @@ bool App::isQuitHotkeyPressed(const Controller &controller)
     return !controller.quitHotkey.empty() &&
            std::all_of(controller.quitHotkey.begin(), controller.quitHotkey.end(), [&](int button) {
                if (controller.gameController)
-                   return SDL_GameControllerGetButton(controller.gameController,
-                                                      static_cast<SDL_GameControllerButton>(button)) == 1;
-               return SDL_JoystickGetButton(controller.joystick, button) == 1;
+                   return sdl::GameControllerGetButton(controller.gameController,
+                                                       static_cast<SDL_GameControllerButton>(button)) == 1;
+               return sdl::JoystickGetButton(controller.joystick, button) == 1;
            });
 }
 
@@ -384,9 +377,9 @@ void App::removeController(SDL_JoystickID id)
     logMessage(LogLevel::Info, "Disconnected " + it->second.name);
     it->second.device.reset();
     if (it->second.gameController)
-        SDL_GameControllerClose(it->second.gameController);
+        sdl::GameControllerClose(it->second.gameController);
     else
-        SDL_JoystickClose(it->second.joystick);
+        sdl::JoystickClose(it->second.joystick);
     m_controllers.erase(it);
     updateDescriptors();
 }
@@ -413,7 +406,7 @@ bool App::processEvents()
 {
     bool received = false;
     SDL_Event event;
-    while (SDL_PollEvent(&event))
+    while (sdl::PollEvent(&event))
     {
         received = true;
         switch (event.type)
