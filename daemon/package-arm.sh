@@ -45,6 +45,11 @@ if [ ! -d "$SDL" ]; then
     tar -xzf "$WORK/sdl.tar.gz" -C "$WORK/sdl" --strip-components=1
     # The table for replacing SDL at runtime would keep all unused functions
     sed -i 's/#define SDL_DYNAMIC_API 1/#define SDL_DYNAMIC_API 0/' "$WORK/sdl/src/dynapi/SDL_dynapi.h"
+    # SDL only recognizes controllers with analog sticks if it is built without
+    # udev. Many handhelds have none, udev itself accepts them because of their buttons.
+    sed -i 's/^    if (GuessDeviceClass(fd) & SDL_UDEV_DEVICE_JOYSTICK) {/    unsigned long keys[NBITS(KEY_MAX)] = { 0 };\n    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys) >= 0 \&\&\n        (test_bit(BTN_GAMEPAD, keys) || test_bit(BTN_DPAD_UP, keys))) {\n        return 1;\n    }\n&/' \
+        "$WORK/sdl/src/joystick/linux/SDL_sysjoystick.c"
+    grep -q 'test_bit(BTN_DPAD_UP, keys)' "$WORK/sdl/src/joystick/linux/SDL_sysjoystick.c"
     mv "$WORK/sdl" "$SDL"
 fi
 
