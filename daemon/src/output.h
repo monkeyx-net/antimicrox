@@ -16,9 +16,12 @@
 
 #pragma once
 
+#include <memory>
 #include <string>
 
 namespace amx {
+
+class VirtualPad;
 
 /** @brief Destination of all generated events. */
 class Output
@@ -40,6 +43,8 @@ class Output
      */
     virtual void moveAbsolute(const double *x, const double *y) = 0;
     virtual void execute(const std::string &path, const std::string &arguments) = 0;
+    /** @throws std::runtime_error if the controller could not be created */
+    virtual std::unique_ptr<VirtualPad> createPad() = 0;
 };
 
 } // namespace amx

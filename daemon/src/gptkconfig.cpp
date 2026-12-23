@@ -34,6 +34,8 @@ using Target = GptkBinding::Target;
 
 const char MAIN_STATE[] = "controls";
 const char HOTKEY_STATE[] = "hk_hotkey";
+/** The virtual controller has the same names as the real one, not available in gptokeyb */
+const char PAD_PREFIX[] = "xbox_";
 const char WHITESPACE[] = " \t\r\n\v\f";
 
 const std::map<std::string, int> INPUTS = {{"a", GptkA},
@@ -256,7 +258,7 @@ std::string stateKey(const std::string &name)
 }
 
 /** @returns 0 for the D-pad, 1 for the left stick, 2 for the right stick, -1 for buttons */
-int mouseGroup(int input) { return input < GptkDPad ? -1 : (input - GptkDPad) / 4; }
+int motionGroup(int input) { return input < GptkDPad ? -1 : (input - GptkDPad) / 4; }
 
 int parseNumber(const std::string &text, int minimum, int maximum, int fallback)
 {
@@ -273,10 +275,14 @@ class Parser
     explicit Parser(const std::string &path)
     {
         m_config.path = path;
-        std::ifstream file(path, std::ios::binary);
-        if (!file)
-            throw std::runtime_error("Could not open " + path);
-        std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        std::string content = "[controls]\noverlay = xbox\n";
+        if (path != XBOX_PROFILE)
+        {
+            std::ifstream file(path, std::ios::binary);
+            if (!file)
+                throw std::runtime_error("Could not open " + path);
+            content.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        }
         if (startsWith(content, "\xEF\xBB\xBF"))
             content.erase(0, 3);
 
@@ -310,7 +316,7 @@ class Parser
         return !entry.section.empty() || GROUPS.count(entry.name) > 0 || entry.name == "hotkey" || entry.name == "overlay" ||
                entry.name == "charset" || entry.name == "wordset" || entry.name == "controls" ||
                entry.name == "repeat_rate" || entry.name == "mouse_wheel_amount" || entry.name == "dpad_mouse_normalize" ||
-               startsWith(entry.name, "absolute_");
+               startsWith(entry.name, "absolute_") || startsWith(lower(trim(entry.value)), PAD_PREFIX);
     }
 
     GptkState &mainState() { return m_config.states[MAIN_STATE]; }
@@ -368,7 +374,7 @@ class Parser
         if (m_config.deadZoneMode != GptkDeadZone::Classic)
             m_config.mouseDeadZoneX = m_config.mouseDeadZoneY = deadZone;
 
-        if (mainState().mouse[0] == GptkMouse::Relative)
+        if (mainState().motion[0] == GptkMotion::Relative)
         {
             for (int input = GptkDPad; input < GptkLeftStick; input++)
                 clearKey(mainState().inputs[static_cast<std::size_t>(input)]);
@@ -398,13 +404,13 @@ class Parser
         GptkState &state = hotkey ? m_config.states[HOTKEY_STATE] : mainState();
         GptkBinding &binding = state.inputs[static_cast<std::size_t>(input->second)];
         const std::string word = lower(value);
-        const int group = mouseGroup(input->second);
+        const int group = motionGroup(input->second);
         if (word == "repeat")
         {
             binding.repeat = !hotkey;
         } else if (startsWith(word, "mouse_movement_") && group >= 0)
         {
-            state.mouse[static_cast<std::size_t>(group)] = GptkMouse::Relative;
+            state.motion[static_cast<std::size_t>(group)] = GptkMotion::Relative;
             clearKey(binding);
         } else if (word == "mouse_slow" && !hotkey)
         {
@@ -603,11 +609,11 @@ class Parser
     void bind(GptkState &state, int first, int count, const std::string &name, const std::vector<std::string> &words,
               bool simple)
     {
-        const int group = mouseGroup(first);
+        const int group = motionGroup(first);
         for (std::size_t i = 0; i < words.size(); i++)
         {
             const std::string word = lower(words[i]);
-            GptkMouse mouse = GptkMouse::Off;
+            GptkMotion motion = GptkMotion::Off;
             const bool relative = word == "mouse_movement" || (simple && startsWith(word, "mouse_movement_"));
             const bool absolute = word == "mouse_absolute" || word == "absolute_mouse_movement" ||
                                   (simple && startsWith(word, "mouse_absolute_"));
@@ -618,10 +624,32 @@ class Parser
                     warnKey(name, word);
                     return;
                 }
-                mouse = relative ? GptkMouse::Relative : GptkMouse::Absolute;
+                motion = relative ? GptkMotion::Relative : GptkMotion::Absolute;
                 for (int input = 0; input < 4; input++)
                     clearKey(state.inputs[static_cast<std::size_t>(GptkDPad + group * 4 + input)]);
-                state.mouse[static_cast<std::size_t>(group)] = mouse;
+                state.motion[static_cast<std::size_t>(group)] = motion;
+                continue;
+            }
+
+            const auto padGroup = startsWith(word, PAD_PREFIX) ? GROUPS.find(word.substr(5)) : GROUPS.end();
+            if (padGroup != GROUPS.end())
+            {
+                if (count == 1)
+                {
+                    warnKey(name, word);
+                    return;
+                }
+                const bool analog = group > 0 && padGroup->second != GptkDPad;
+                for (int offset = 0; offset < 4; offset++)
+                {
+                    GptkBinding &binding = state.inputs[static_cast<std::size_t>(first + offset)];
+                    clearKey(binding);
+                    if (!analog)
+                        setPad(binding, padGroup->second + offset);
+                }
+                if (analog)
+                    motion = padGroup->second == GptkLeftStick ? GptkMotion::LeftPadStick : GptkMotion::RightPadStick;
+                state.motion[static_cast<std::size_t>(group)] = motion;
                 continue;
             }
 
@@ -636,7 +664,7 @@ class Parser
             if (needsState)
                 i++;
 
-            bool changesMouse = true;
+            bool changesMotion = true;
             for (int offset = 0; offset < count; offset++)
             {
                 static const char *ARROWS[] = {"up", "down", "left", "right"};
@@ -649,30 +677,30 @@ class Parser
                 } else if (word == "repeat")
                 {
                     binding.repeat = true;
-                    changesMouse = false;
+                    changesMotion = false;
                 } else if (word == "parent" || word == "clear")
                 {
                     binding = GptkBinding();
                     if (word == "parent")
                     {
                         binding.action = Action::Parent;
-                        mouse = GptkMouse::Parent;
+                        motion = GptkMotion::Parent;
                     }
                 } else if (addModifier(binding, word, i > 0))
                 {
-                    changesMouse = false;
+                    changesMotion = false;
                 } else if (setKey(binding, word == "arrow_keys" ? ARROWS[offset] : words[i]))
                 {
                     binding.action = Action::None;
                 } else
                 {
-                    changesMouse = false;
+                    changesMotion = false;
                     if (word != "\\\"")
                         warnKey(name, word);
                 }
             }
-            if (changesMouse && group >= 0)
-                state.mouse[static_cast<std::size_t>(group)] = mouse;
+            if (changesMotion && group >= 0)
+                state.motion[static_cast<std::size_t>(group)] = motion;
         }
     }
 
@@ -687,10 +715,17 @@ class Parser
             state.wheelAmount = key == "clear" ? 1 : 0;
             if (key == "parent")
             {
-                state.mouse.fill(GptkMouse::Parent);
+                state.motion.fill(GptkMotion::Parent);
                 for (GptkBinding &binding : state.inputs)
                     binding.action = Action::Parent;
             }
+        } else if (key == "xbox" && m_config.states.count(key) == 0)
+        {
+            state = GptkState();
+            state.wheelAmount = 1;
+            for (int input = 0; input < GptkLeftStick; input++)
+                setPad(state.inputs[static_cast<std::size_t>(input)], input);
+            state.motion = {GptkMotion::Off, GptkMotion::LeftPadStick, GptkMotion::RightPadStick};
         } else
         {
             const auto other = m_config.states.find(key);
@@ -719,6 +754,12 @@ class Parser
         binding.code = 0;
     }
 
+    static void setPad(GptkBinding &binding, int input)
+    {
+        binding.target = Target::Pad;
+        binding.code = input;
+    }
+
     /** @param simple true if the names without "add_" are modifiers too */
     static bool addModifier(GptkBinding &binding, const std::string &word, bool simple)
     {
@@ -743,6 +784,9 @@ class Parser
         {
             binding.target = Target::MouseButton;
             binding.code = button->second;
+        } else if (startsWith(name, PAD_PREFIX) && INPUTS.count(name.substr(5)) > 0)
+        {
+            setPad(binding, INPUTS.at(name.substr(5)));
         } else if (name == "mouse_wheel_up" || name == "mouse_wheel_down")
         {
             // gptokeyb2 really scrolls in the opposite direction, existing files depend on it
@@ -780,8 +824,18 @@ class Parser
     {
         for (auto &item : m_config.states)
         {
+            for (const GptkMotion motion : item.second.motion)
+                m_config.usesPad |= motion == GptkMotion::LeftPadStick || motion == GptkMotion::RightPadStick;
+
             for (GptkBinding &binding : item.second.inputs)
             {
+                if (binding.target == Target::Pad)
+                {
+                    m_config.usesPad = true;
+                    if (binding.repeat)
+                        warn("Buttons of the Xbox controller are not repeated");
+                    binding.repeat = false;
+                }
                 if (binding.action != Action::HoldState && binding.action != Action::PushState &&
                     binding.action != Action::SetState)
                     continue;
@@ -816,6 +870,8 @@ class Parser
 
 bool isGptkFile(const std::string &path)
 {
+    if (path == XBOX_PROFILE)
+        return true;
     std::ifstream file(path, std::ios::binary);
     char character = '\0';
     if (!file.get(character))

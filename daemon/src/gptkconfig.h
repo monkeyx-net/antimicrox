@@ -85,12 +85,14 @@ struct GptkBinding
         None,
         Key,
         MouseButton,
-        Wheel
+        Wheel,
+        /** Same input of the virtual Xbox controller */
+        Pad
     };
 
     Action action = Action::None;
     Target target = Target::None;
-    /** evdev code, mouse button or direction of the wheel */
+    /** evdev code, mouse button, direction of the wheel or GptkInput */
     int code = 0;
     int modifiers = 0;
     bool repeat = false;
@@ -100,12 +102,17 @@ struct GptkBinding
     const GptkState *state = nullptr;
 };
 
-enum class GptkMouse
+/** @brief Use of a stick or the D-pad as a whole instead of four directions. */
+enum class GptkMotion
 {
     Parent,
     Off,
+    /** Moves the mouse */
     Relative,
-    Absolute
+    Absolute,
+    /** Moves a stick of the virtual Xbox controller */
+    LeftPadStick,
+    RightPadStick
 };
 
 /** @brief A layout, called "controls" in the files. */
@@ -113,7 +120,7 @@ struct GptkState
 {
     std::array<GptkBinding, GptkInputCount> inputs;
     /** D-pad, left stick, right stick */
-    std::array<GptkMouse, 3> mouse = {GptkMouse::Off, GptkMouse::Off, GptkMouse::Off};
+    std::array<GptkMotion, 3> motion = {GptkMotion::Off, GptkMotion::Off, GptkMotion::Off};
     /** Zero to use the value of the state below */
     int wheelAmount = 0;
     /** Names of the selected sets for text input */
@@ -138,6 +145,8 @@ struct GptkConfig
     std::string path;
     /** True for files of the first gptokeyb, false for gptokeyb2 */
     bool classic = false;
+    /** True if a virtual Xbox controller is needed */
+    bool usesPad = false;
 
     int repeatDelay = 500;
     int repeatInterval = 60;
@@ -182,6 +191,9 @@ struct GptkConfig
     GptkConfig(const GptkConfig &) = delete;
     GptkConfig &operator=(const GptkConfig &) = delete;
 };
+
+/** Can be used instead of a path, passes everything to a virtual Xbox controller */
+const char XBOX_PROFILE[] = "virtual Xbox controller";
 
 /** @returns true if the file exists and is not an XML profile */
 bool isGptkFile(const std::string &path);

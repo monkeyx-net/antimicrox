@@ -30,6 +30,7 @@ class TraceOutput : public Output
     void moveRelative(int x, int y) override;
     void moveAbsolute(const double *x, const double *y) override;
     void execute(const std::string &path, const std::string &arguments) override;
+    std::unique_ptr<VirtualPad> createPad() override;
 };
 
 } // namespace amx

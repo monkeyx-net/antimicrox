@@ -80,6 +80,8 @@ class App
     void update(Millis now);
     /** @returns time in milliseconds until the next update */
     int waitTime() const;
+    /** @brief Sleeps until the next update or until there is new input. */
+    void wait();
 
     /** @returns true if the quit hotkey was pressed */
     bool quitRequested() const { return m_quitRequested; }
@@ -98,11 +100,19 @@ class App
         std::string name;
         std::string guid;
         std::unique_ptr<Mapper> device;
+        /** True if other programs do not receive its input */
+        bool grabbed = false;
+        Rumble rumble;
+        Millis rumbleRefresh = NEVER;
         /** SDL indexes of the buttons, empty if the hotkey is not available */
         std::vector<int> quitHotkey;
     };
 
-    void processEvents();
+    /** @returns true if there was at least one event */
+    bool processEvents();
+    void updateRumble(Controller &controller);
+    bool isOwnPad(int index);
+    void updateDescriptors();
     void resolveQuitHotkey(Controller &controller) const;
     static bool isQuitHotkeyPressed(const Controller &controller);
     void addController(int index);
@@ -114,6 +124,11 @@ class App
     Options m_options;
     Context m_context;
     bool m_quitRequested = false;
+    /** Virtual controllers that were created, but not reported by SDL yet */
+    int m_unknownPads = 0;
+    std::vector<int> m_inputDescriptors;
+    bool m_ignoreInputDescriptors = false;
+    bool m_wokenByInput = false;
     std::map<SDL_JoystickID, Controller> m_controllers;
 };
 

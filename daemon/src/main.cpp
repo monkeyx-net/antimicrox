@@ -22,6 +22,7 @@
 #include "traceoutput.h"
 #include "uinputoutput.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -29,7 +30,6 @@
 #include <cstdlib>
 #include <getopt.h>
 #include <stdexcept>
-#include <time.h>
 #include <unistd.h>
 
 #ifndef ANTIMICROX_VERSION
@@ -80,6 +80,7 @@ void printHelp()
               "  -p, --profile FILE            Profile to use, can be repeated\n"
               "  -c, --profile-controller ID   Use the preceding profile only for the controller\n"
               "                                with this index (see --list), name or GUID\n"
+              "  -x, --xbox                    Use a virtual Xbox 360 controller instead of a profile\n"
               "  -s, --startSet NUMBER         Set to start with (1-8)\n"
               "  -m, --mappings FILE           SDL game controller mappings (gamecontrollerdb.txt)\n"
               "  -g, --grab                    Hide used controllers from other programs\n"
@@ -175,10 +176,7 @@ bool run(const Options &options, bool dryRun)
             app.reloadProfiles();
         }
         app.update(currentTime());
-
-        const int wait = app.waitTime();
-        const timespec time = {wait / 1000, (wait % 1000) * 1000000L};
-        nanosleep(&time, nullptr);
+        app.wait();
     }
     return app.quitRequested();
 }
@@ -196,6 +194,7 @@ int parseAndRun(int argc, char **argv)
     };
     static const option LONG_OPTIONS[] = {{"profile", required_argument, nullptr, 'p'},
                                           {"profile-controller", required_argument, nullptr, 'c'},
+                                          {"xbox", no_argument, nullptr, 'x'},
                                           {"startSet", required_argument, nullptr, 's'},
                                           {"mappings", required_argument, nullptr, 'm'},
                                           {"grab", no_argument, nullptr, 'g'},
@@ -220,7 +219,7 @@ int parseAndRun(int argc, char **argv)
     bool list = false;
 
     int option = 0;
-    while ((option = getopt_long(argc, argv, "p:c:s:m:q:gnlhv", LONG_OPTIONS, nullptr)) != -1)
+    while ((option = getopt_long(argc, argv, "p:c:s:m:q:xgnlhv", LONG_OPTIONS, nullptr)) != -1)
     {
         switch (option)
         {
@@ -229,8 +228,11 @@ int parseAndRun(int argc, char **argv)
             break;
         case 'c':
             if (options.assignments.empty())
-                throw std::invalid_argument("--profile-controller has to follow a --profile");
+                throw std::invalid_argument("--profile-controller has to follow a --profile or --xbox");
             options.assignments.back().controller = optarg;
+            break;
+        case 'x':
+            options.assignments.push_back({XBOX_PROFILE, ""});
             break;
         case 's':
             options.startSet = parseNumber(optarg, "startSet", 1, NUMBER_OF_SETS) - 1;
@@ -290,6 +292,15 @@ int parseAndRun(int argc, char **argv)
         options.assignments.push_back({argv[i], ""});
     if (options.assignments.empty())
         throw std::invalid_argument("No profile specified, see --help");
+
+    const auto unassigned = [&](bool xbox) {
+        return std::any_of(options.assignments.begin(), options.assignments.end(), [&](const Assignment &assignment) {
+            return assignment.controller.empty() && (assignment.profile == XBOX_PROFILE) == xbox;
+        });
+    };
+    if (unassigned(true) && unassigned(false))
+        throw std::invalid_argument("--xbox replaces the profile. Assign both to different controllers with -c or use "
+                                    "\"overlay = xbox\" in a gptokeyb file to combine them");
 
     if (!quitProgram.empty() && options.quitHotkey.empty())
         options.quitHotkey = parseHotkey("back+start");

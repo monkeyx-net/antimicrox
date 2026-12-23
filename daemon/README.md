@@ -42,12 +42,40 @@ Layouts (`hold_state`, `push_state`, `overlay`...), `_hk` hotkeys, key repeat, m
 
 Not supported:
 
-- the virtual Xbox controller (`-x`)
 - text input that is enabled by environment variables like `TEXTINPUTINTERACTIVE` or `TEXTINPUTPRESET`
 - `exclusive`, use `--grab`
 - sections for a single game (`[config:game]`) and the global file `~/.config/gptokeyb2.ini`
 
 `mouse_wheel_up` scrolls down and `mouse_wheel_down` scrolls up. This is what gptokeyb2 does, so existing files keep their direction. `--startSet` and `--mouse-rate` have no effect for these files.
+
+### Virtual Xbox controller
+
+Some games only accept an Xbox controller. `--xbox` replaces every controller with a virtual Xbox 360 controller:
+
+    antimicroxd --xbox --quit-program game
+
+- Every controller gets its own virtual one, so games for several players work. It appears and disappears together with the real one.
+- The real controller is hidden automatically as described below, games would receive everything twice otherwise.
+- Vibration is passed on to the real controller if SDL supports it for this device.
+- Triggers and sticks stay analog.
+
+Controllers that SDL does not know need a mapping (`--mappings`). `--xbox -c 0 -p profile.amgp -c 1` uses different modes for two controllers.
+
+Files with the syntax of gptokeyb2 can swap buttons or combine the virtual controller with keys and the mouse. gptokeyb2 itself does not understand these additions:
+
+    [controls]
+    overlay = xbox              # everything is passed on, except for:
+    a = xbox_b
+    b = xbox_a
+    l3 = esc
+    hotkey = hold_state mouse
+
+    [controls:mouse]            # while the hotkey is held
+    overlay = parent
+    right_analog = mouse_movement
+    r1 = mouse_left
+
+`xbox_` can be followed by the name of any button (`xbox_l2`, `xbox_start`, `xbox_guide`...), direction (`xbox_up`, `xbox_left_analog_up`...), `xbox_dpad`, `xbox_left_analog` or `xbox_right_analog`. Without `overlay = xbox` only the buttons in the file do something. Profiles of AntiMicroX (`.amgp`) have no such actions.
 
 ### Hiding the controller from other programs
 
@@ -112,5 +140,6 @@ Behaves differently:
 - `button` runs the actions of a single button
 - `mouse` combines the movement of all buttons
 - `gptkdevice` replaces `device`, `button` and `mouse` for files of gptokeyb, `mapper` is the common interface
+- `virtualpad` describes the virtual Xbox controller and calculates the vibration, `uinputpad` implements it
 - `app` connects SDL with the devices, it is the only part that depends on SDL
 - `output` is the interface for generated events, implemented by `uinputoutput` and `traceoutput`

@@ -87,6 +87,7 @@ add_library(antimicroxd_core STATIC
     src/mouse.cpp
     src/process.cpp
     src/profile.cpp
+    src/virtualpad.cpp
 )
 target_include_directories(antimicroxd_core PUBLIC src)
 target_compile_definitions(antimicroxd_core PUBLIC SDL_MAIN_HANDLED)
@@ -95,7 +96,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_L
     target_link_libraries(antimicroxd_core PUBLIC stdc++fs)
 endif()
 
-add_executable(antimicroxd src/main.cpp src/traceoutput.cpp src/uinputoutput.cpp)
+add_executable(antimicroxd src/main.cpp src/traceoutput.cpp src/uinput.cpp src/uinputoutput.cpp src/uinputpad.cpp)
 target_link_libraries(antimicroxd PRIVATE antimicroxd_core)
 target_compile_definitions(antimicroxd PRIVATE
     ANTIMICROX_VERSION="${DAEMON_VERSION}"

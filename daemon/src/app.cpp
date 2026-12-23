@@ -87,11 +87,6 @@ int findButton(const std::string &name, bool gameController)
     return SDL_GameControllerGetButtonFromString(alias == ALIASES.end() ? name.c_str() : alias->second.c_str());
 }
 
-std::vector<std::string> profileWarnings(const std::string &path)
-{
-    return isGptkFile(path) ? loadGptkConfig(path).warnings : loadProfile(path).warnings;
-}
-
 } // namespace
 
 std::vector<std::string> parseHotkey(const std::string &text)
@@ -133,10 +128,21 @@ App::App(const Options &options, Output &output)
     : m_options(options)
     , m_context(output)
 {
+    bool hidesControllers = m_options.grab;
     // Report mistakes now and not when a controller is connected
     for (const Assignment &assignment : m_options.assignments)
     {
-        for (const std::string &warning : profileWarnings(assignment.profile))
+        std::vector<std::string> warnings;
+        if (isGptkFile(assignment.profile))
+        {
+            const GptkConfig config = loadGptkConfig(assignment.profile);
+            warnings = config.warnings;
+            hidesControllers |= config.usesPad;
+        } else
+        {
+            warnings = loadProfile(assignment.profile).warnings;
+        }
+        for (const std::string &warning : warnings)
             logMessage(LogLevel::Warning, assignment.profile + ": " + warning);
     }
 
@@ -147,7 +153,7 @@ App::App(const Options &options, Output &output)
         m_context.mouse.setScreenSize(width, height);
 
     // HIDAPI bypasses the input devices of the kernel, they could not be reserved
-    if (m_options.grab)
+    if (hidesControllers)
         SDL_SetHint("SDL_JOYSTICK_HIDAPI", "0");
     initialize(m_options.mappings);
 }
@@ -170,6 +176,8 @@ void App::addController(int index)
     const ControllerInfo info = describe(index);
     if (info.name.compare(0, 11, "antimicrox ") == 0)
         return; // own virtual device
+    if (isOwnPad(index))
+        return;
 
     const auto assignment = std::find_if(m_options.assignments.begin(), m_options.assignments.end(),
                                          [&](const Assignment &candidate) { return matches(candidate, info); });
@@ -212,9 +220,11 @@ void App::addController(int index)
         if (m_controllers.count(id) == 0 && setProfile(controller, assignment->profile, m_options.startSet))
         {
             resolveQuitHotkey(controller);
-            if (m_options.grab)
-                grabber.grab(controller.name);
+            // Games would receive everything twice if they see both controllers
+            if (m_options.grab || controller.device->pad())
+                controller.grabbed = grabber.grab(controller.name);
             m_controllers[id] = std::move(controller);
+            updateDescriptors();
             return;
         }
         // Closing only decreases the usage counter if it was already open
@@ -246,11 +256,19 @@ bool App::setProfile(Controller &controller, std::string path, int startSet)
             return false;
         }
 
-        controller.device.reset(); // release all keys first
+        // The current device is still needed if this fails
+        std::unique_ptr<Mapper> device;
         if (config)
-            controller.device = std::make_unique<GptkDevice>(m_context, std::move(*config));
+            device = std::make_unique<GptkDevice>(m_context, std::move(*config));
         else
-            controller.device = std::make_unique<Device>(m_context, std::move(profile), startSet, controller.guid);
+            device = std::make_unique<Device>(m_context, std::move(profile), startSet, controller.guid);
+        if (device->pad())
+        {
+            m_unknownPads++;
+            if (controller.device && !controller.grabbed)
+                logMessage(LogLevel::Warning, "Restart antimicroxd to hide " + controller.name + " from other programs");
+        }
+        controller.device = std::move(device); // releases all keys of the previous one
         if (!controller.gameController)
         {
             for (int i = 0; i < SDL_JoystickNumAxes(controller.joystick); i++)
@@ -267,6 +285,57 @@ bool App::setProfile(Controller &controller, std::string path, int startSet)
         logMessage(LogLevel::Error, error.what());
         return false;
     }
+}
+
+/** The virtual controller looks like a real one, using it as input would cause an endless loop. */
+bool App::isOwnPad(int index)
+{
+    if (SDL_JoystickGetDeviceVendor(index) != PAD_VENDOR || SDL_JoystickGetDeviceProduct(index) != PAD_PRODUCT ||
+        SDL_JoystickGetDeviceProductVersion(index) != PAD_VERSION)
+        return false;
+
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+    const char *path = SDL_JoystickPathForIndex(index);
+    if (path)
+    {
+        bool complete = true;
+        for (const auto &item : m_controllers)
+        {
+            const VirtualPad *pad = item.second.device->pad();
+            if (pad && pad->devicePath() == path)
+                return true;
+            complete = complete && (!pad || !pad->devicePath().empty());
+        }
+        if (complete)
+            return false;
+    }
+#endif
+    // Old versions of SDL or the kernel do not provide the path, the next new one should be ours
+    if (m_unknownPads == 0)
+        return false;
+    m_unknownPads--;
+    return true;
+}
+
+void App::updateDescriptors()
+{
+    const std::set<int> descriptors = openDescriptors(EVENT_DEVICES);
+    m_inputDescriptors.assign(descriptors.begin(), descriptors.end());
+}
+
+void App::updateRumble(Controller &controller)
+{
+    // SDL needs a duration, so the request is repeated until the game stops the effect
+    const Millis DURATION = 1000;
+    const VirtualPad *pad = controller.device->pad();
+    const Rumble rumble = pad ? pad->rumble(m_context.now) : Rumble();
+    const bool active = rumble.strong > 0 || rumble.weak > 0;
+    if (rumble == controller.rumble && (!active || m_context.now < controller.rumbleRefresh))
+        return;
+    SDL_JoystickRumble(controller.joystick, static_cast<Uint16>(rumble.strong), static_cast<Uint16>(rumble.weak),
+                       active ? static_cast<Uint32>(DURATION) : 0);
+    controller.rumble = rumble;
+    controller.rumbleRefresh = active ? m_context.now + DURATION / 2 : NEVER;
 }
 
 void App::resolveQuitHotkey(Controller &controller) const
@@ -308,6 +377,7 @@ void App::removeController(SDL_JoystickID id)
     else
         SDL_JoystickClose(it->second.joystick);
     m_controllers.erase(it);
+    updateDescriptors();
 }
 
 void App::reloadProfiles()
@@ -328,11 +398,13 @@ Mapper *App::find(SDL_JoystickID id, bool gameController)
     return it->second.device.get();
 }
 
-void App::processEvents()
+bool App::processEvents()
 {
+    bool received = false;
     SDL_Event event;
     while (SDL_PollEvent(&event))
     {
+        received = true;
         switch (event.type)
         {
         case SDL_JOYDEVICEADDED:
@@ -367,12 +439,17 @@ void App::processEvents()
             break;
         }
     }
+    return received;
 }
 
 void App::update(Millis now)
 {
     m_context.now = now;
-    processEvents();
+    // Some devices also have motion sensors. SDL opens them, but does not read their data. They
+    // would wake us up all the time.
+    const bool received = processEvents();
+    m_ignoreInputDescriptors = m_wokenByInput && !received;
+    m_wokenByInput = false;
     for (auto &item : m_controllers)
     {
         m_quitRequested = m_quitRequested || isQuitHotkeyPressed(item.second);
@@ -381,8 +458,23 @@ void App::update(Millis now)
         const std::string profile = item.second.device->takeProfileRequest();
         if (!profile.empty())
             setProfile(item.second, profile, 0);
+        updateRumble(item.second);
     }
     m_context.poll();
+}
+
+void App::wait()
+{
+    std::vector<int> descriptors;
+    if (!m_ignoreInputDescriptors)
+        descriptors = m_inputDescriptors;
+    for (const auto &item : m_controllers)
+    {
+        const VirtualPad *pad = item.second.device->pad();
+        if (pad && pad->descriptor() >= 0)
+            descriptors.push_back(pad->descriptor());
+    }
+    m_wokenByInput = waitForInput(descriptors, waitTime());
 }
 
 int App::waitTime() const
@@ -392,7 +484,7 @@ int App::waitTime() const
 
     Millis next = m_context.deadline();
     for (const auto &item : m_controllers)
-        next = std::min(next, item.second.device->deadline());
+        next = std::min({next, item.second.device->deadline(), item.second.rumbleRefresh});
     if (next == NEVER)
         return m_options.pollRate;
     return static_cast<int>(std::clamp<Millis>(next - m_context.now, 1, m_options.pollRate));

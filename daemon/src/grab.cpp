@@ -22,13 +22,10 @@
 #include <cstring>
 #include <filesystem>
 #include <linux/input.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 
 namespace amx {
-
-namespace {
-const char EVENT_DEVICES[] = "/dev/input/event";
-}
 
 std::set<int> openDescriptors(const std::string &prefix)
 {
@@ -42,6 +39,14 @@ std::set<int> openDescriptors(const std::string &prefix)
             result.insert(std::atoi(it->path().filename().c_str()));
     }
     return result;
+}
+
+bool waitForInput(const std::vector<int> &descriptors, int timeout)
+{
+    std::vector<pollfd> requests;
+    for (const int descriptor : descriptors)
+        requests.push_back({descriptor, POLLIN, 0});
+    return ::poll(requests.data(), requests.size(), timeout) > 0;
 }
 
 InputGrabber::InputGrabber()

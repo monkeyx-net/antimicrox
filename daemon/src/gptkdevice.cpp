@@ -32,6 +32,10 @@ using Action = GptkBinding::Action;
 /** Inputs in the order of the SDL game controller buttons */
 const int BUTTONS[] = {GptkA,  GptkB,  GptkX,  GptkY,    GptkBack,     GptkGuide,    GptkStart,   GptkL3,
                        GptkR3, GptkL1, GptkR1, GptkDPad, GptkDPad + 1, GptkDPad + 2, GptkDPad + 3};
+/** Buttons of the virtual controller in the order of GptkInput, L2 and R2 are axes */
+const int PAD_BUTTONS[] = {PadButtonA,    PadButtonB,  PadButtonX, PadButtonY,  PadButtonL1,    -1,
+                           PadButtonL3,   PadButtonR1, -1,         PadButtonR3, PadButtonStart, PadButtonBack,
+                           PadButtonGuide};
 const int LEFT_TRIGGER_AXIS = 4;
 const int RIGHT_TRIGGER_AXIS = 5;
 
@@ -72,6 +76,8 @@ GptkDevice::GptkDevice(Context &context, GptkConfig config)
 {
     m_repeats.fill(NEVER);
     m_stack.push_back(m_config.initial);
+    if (m_config.usesPad)
+        m_pad = m_context.output.createPad();
     updateStates();
 }
 
@@ -90,13 +96,17 @@ void GptkDevice::button(int index, bool pressed)
 {
     if (index >= 0 && index < static_cast<int>(std::size(BUTTONS)))
         set(BUTTONS[index], pressed);
+    updatePad(); // immediately, short presses would get lost otherwise
 }
 
 void GptkDevice::axis(int index, int value)
 {
     if (index == LEFT_TRIGGER_AXIS || index == RIGHT_TRIGGER_AXIS)
-        set(index == LEFT_TRIGGER_AXIS ? GptkL2 : GptkR2, value > m_config.triggerDeadZone);
-    else if (index >= 0 && index < static_cast<int>(m_sticks.size()))
+    {
+        const bool left = index == LEFT_TRIGGER_AXIS;
+        m_triggers[left ? 0 : 1] = value;
+        set(left ? GptkL2 : GptkR2, value > m_config.triggerDeadZone);
+    } else if (index >= 0 && index < static_cast<int>(m_sticks.size()))
         m_sticks[static_cast<std::size_t>(index)] = value;
 }
 
@@ -104,6 +114,7 @@ void GptkDevice::flush()
 {
     updateStick(1);
     updateStick(2);
+    updatePad();
 
     double x = 0.0;
     double y = 0.0;
@@ -118,7 +129,7 @@ void GptkDevice::flush()
 void GptkDevice::updateStick(int group)
 {
     const std::size_t index = static_cast<std::size_t>(group - 1) * 2;
-    const bool keys = m_mouse[static_cast<std::size_t>(group)] == GptkMouse::Off;
+    const bool keys = m_motion[static_cast<std::size_t>(group)] == GptkMotion::Off;
     const int x = keys ? m_sticks[index] : 0;
     const int y = keys ? m_sticks[index + 1] : 0;
     const bool moved[] = {y < 0 && -y >= m_config.keyDeadZoneY, y > m_config.keyDeadZoneY,
@@ -220,6 +231,7 @@ void GptkDevice::send(const GptkBinding &binding, bool pressed)
         if (pressed)
             m_context.output.wheel(0, binding.code * m_wheelAmount);
         break;
+    case GptkBinding::Target::Pad: // see updatePad()
     case GptkBinding::Target::None:
         break;
     }
@@ -262,6 +274,17 @@ const GptkBinding *GptkDevice::find(int input)
     return nullptr;
 }
 
+const GptkBinding *GptkDevice::peek(int input) const
+{
+    for (const GptkState *state : activeStates())
+    {
+        const GptkBinding &binding = state->inputs[static_cast<std::size_t>(input)];
+        if (binding.action != Action::Parent)
+            return &binding;
+    }
+    return nullptr;
+}
+
 void GptkDevice::changeState(const GptkBinding &binding, int input)
 {
     switch (binding.action)
@@ -297,17 +320,17 @@ void GptkDevice::popState()
 
 void GptkDevice::updateStates()
 {
-    m_mouse.fill(GptkMouse::Parent);
+    m_motion.fill(GptkMotion::Parent);
     m_wheelAmount = 0;
     const std::string *characters = nullptr;
     const std::vector<std::string> *words = nullptr;
 
     for (const GptkState *state : activeStates())
     {
-        for (std::size_t i = 0; i < m_mouse.size(); i++)
+        for (std::size_t i = 0; i < m_motion.size(); i++)
         {
-            if (m_mouse[i] == GptkMouse::Parent)
-                m_mouse[i] = state->mouse[i];
+            if (m_motion[i] == GptkMotion::Parent)
+                m_motion[i] = state->motion[i];
         }
         if (m_wheelAmount == 0)
             m_wheelAmount = state->wheelAmount;
@@ -320,10 +343,10 @@ void GptkDevice::updateStates()
         }
     }
 
-    for (GptkMouse &mode : m_mouse)
+    for (GptkMotion &mode : m_motion)
     {
-        if (mode == GptkMouse::Parent)
-            mode = GptkMouse::Off;
+        if (mode == GptkMotion::Parent)
+            mode = GptkMotion::Off;
     }
     m_wheelAmount = std::max(m_wheelAmount, 1);
     updateText(characters, words);
@@ -376,14 +399,14 @@ GptkDevice::Vector GptkDevice::movement() const
         m_config.deadZoneMode == GptkDeadZone::Classic ? AXIS_RANGE / m_config.mouseDivisor : m_config.mouseScale;
     for (std::size_t stick = 0; stick < 2; stick++)
     {
-        if (m_mouse[stick + 1] != GptkMouse::Relative)
+        if (m_motion[stick + 1] != GptkMotion::Relative)
             continue;
         const Vector position = applyDeadZone(m_sticks[stick * 2], m_sticks[stick * 2 + 1]);
         result.x += std::trunc(position.x * scale);
         result.y += std::trunc(position.y * scale);
     }
 
-    if (m_mouse[0] == GptkMouse::Relative)
+    if (m_motion[0] == GptkMotion::Relative)
     {
         Vector direction = {static_cast<double>(m_pressed[GptkDPad + 3] - m_pressed[GptkDPad + 2]),
                             static_cast<double>(m_pressed[GptkDPad + 1] - m_pressed[GptkDPad])};
@@ -408,7 +431,7 @@ bool GptkDevice::absolutePosition(double &x, double &y) const
 {
     for (std::size_t stick = 0; stick < 2; stick++)
     {
-        if (m_mouse[stick + 1] != GptkMouse::Absolute)
+        if (m_motion[stick + 1] != GptkMotion::Absolute)
             continue;
         double stickX = m_sticks[stick * 2] * static_cast<double>(m_config.absoluteStep) / 32767.0;
         double stickY = m_sticks[stick * 2 + 1] * static_cast<double>(m_config.absoluteStep) / 32767.0;
@@ -448,6 +471,9 @@ void GptkDevice::moveMouse()
 
 void GptkDevice::poll()
 {
+    if (m_pad)
+        m_pad->poll(m_context.now);
+
     for (std::size_t i = 0; i < m_repeats.size(); i++)
     {
         if (m_repeats[i] > m_context.now)
@@ -465,7 +491,70 @@ void GptkDevice::poll()
     }
 }
 
-Millis GptkDevice::deadline() const { return std::min(m_nextMove, *std::min_element(m_repeats.begin(), m_repeats.end())); }
+Millis GptkDevice::deadline() const
+{
+    const Millis repeat = *std::min_element(m_repeats.begin(), m_repeats.end());
+    return std::min({m_nextMove, repeat, m_pad ? m_pad->deadline(m_context.now) : NEVER});
+}
+
+// ------------------------------------------------- virtual controller
+
+/** The state is always calculated from all inputs, so nothing can get stuck if layouts change. */
+void GptkDevice::updatePad()
+{
+    if (!m_pad)
+        return;
+
+    PadState state;
+    const auto add = [&](PadAxis axis, int value, int minimum, int maximum) {
+        state.axes[axis] = std::clamp(state.axes[axis] + value, minimum, maximum);
+    };
+
+    for (int input = 0; input < GptkInputCount; input++)
+    {
+        const std::size_t index = static_cast<std::size_t>(input);
+        const bool trigger = input == GptkL2 || input == GptkR2;
+        const int position = trigger ? std::max(m_triggers[input == GptkL2 ? 0 : 1], 0) : 0;
+        const GptkBinding *binding = m_bindings[index];
+        if (!binding && !m_pressed[index] && position > 0)
+            binding = peek(input);
+        if (!binding || binding->target != GptkBinding::Target::Pad)
+            continue;
+
+        const int code = binding->code;
+        if (code == GptkL2 || code == GptkR2)
+        {
+            // Triggers keep their position, buttons are either released or completely pressed
+            const int value = trigger ? position * PAD_TRIGGER_MAX / 32767 : PAD_TRIGGER_MAX;
+            add(code == GptkL2 ? PadLeftTrigger : PadRightTrigger, value, 0, PAD_TRIGGER_MAX);
+        } else if (!m_pressed[index])
+        {
+            continue;
+        } else if (code >= GptkDPad)
+        {
+            static const PadAxis AXES[] = {PadHatX, PadLeftX, PadRightX};
+            const int group = (code - GptkDPad) / 4;
+            const int direction = (code - GptkDPad) % 4; // up, down, left, right
+            const int range = group == 0 ? 1 : 32767;
+            const PadAxis axis = static_cast<PadAxis>(AXES[group] + (direction < 2 ? 1 : 0));
+            add(axis, direction % 2 == 0 ? -range : range, -range, range);
+        } else
+        {
+            state.buttons[static_cast<std::size_t>(PAD_BUTTONS[code])] = true;
+        }
+    }
+
+    for (std::size_t stick = 0; stick < 2; stick++)
+    {
+        const GptkMotion motion = m_motion[stick + 1];
+        if (motion != GptkMotion::LeftPadStick && motion != GptkMotion::RightPadStick)
+            continue;
+        const PadAxis axis = motion == GptkMotion::LeftPadStick ? PadLeftX : PadRightX;
+        add(axis, m_sticks[stick * 2], -32768, 32767);
+        add(static_cast<PadAxis>(axis + 1), m_sticks[stick * 2 + 1], -32768, 32767);
+    }
+    m_pad->send(state);
+}
 
 // ---------------------------------------------------------- text input
 

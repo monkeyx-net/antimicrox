@@ -15,10 +15,46 @@
  */
 
 #include "traceoutput.h"
+#include "virtualpad.h"
 
 #include <cstdio>
 
 namespace amx {
+
+namespace {
+
+class TracePad : public VirtualPad
+{
+  public:
+    void send(const PadState &state) override
+    {
+        static const char *BUTTONS[] = {"a", "b", "x", "y", "l1", "r1", "l3", "r3", "back", "start", "guide"};
+        static const char *AXES[] = {"left x", "left y", "right x", "right y", "l2", "r2", "dpad x", "dpad y"};
+        for (std::size_t i = 0; i < PadButtonCount; i++)
+        {
+            if (state.buttons[i] != m_state.buttons[i])
+                std::printf("xbox %s %s\n", BUTTONS[i], state.buttons[i] ? "press" : "release");
+        }
+        for (std::size_t i = 0; i < PadAxisCount; i++)
+        {
+            if (state.axes[i] != m_state.axes[i])
+                std::printf("xbox %s %d\n", AXES[i], state.axes[i]);
+        }
+        std::fflush(stdout);
+        m_state = state;
+    }
+    void poll(Millis) override {}
+    Rumble rumble(Millis) const override { return {}; }
+    Millis deadline(Millis) const override { return NEVER; }
+    int descriptor() const override { return -1; }
+    const std::string &devicePath() const override { return m_path; }
+
+  private:
+    PadState m_state;
+    std::string m_path;
+};
+
+} // namespace
 
 void TraceOutput::key(int code, bool pressed)
 {
@@ -63,5 +99,7 @@ void TraceOutput::execute(const std::string &path, const std::string &arguments)
     std::printf("execute %s %s\n", path.c_str(), arguments.c_str());
     std::fflush(stdout);
 }
+
+std::unique_ptr<VirtualPad> TraceOutput::createPad() { return std::make_unique<TracePad>(); }
 
 } // namespace amx

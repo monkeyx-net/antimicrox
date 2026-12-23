@@ -18,11 +18,22 @@
 
 #include <set>
 #include <string>
+#include <vector>
 
 namespace amx {
 
 /** @returns descriptors of this process whose file path starts with the prefix */
 std::set<int> openDescriptors(const std::string &prefix);
+
+/** File descriptors of the kernel's input devices start with this path */
+const char EVENT_DEVICES[] = "/dev/input/event";
+
+/**
+ * @brief Sleeps until one of the descriptors has new data.
+ * @param timeout Maximal time in milliseconds
+ * @returns true if there is new data
+ */
+bool waitForInput(const std::vector<int> &descriptors, int timeout);
 
 /**
  * @brief Reserves input devices, so that other programs do not receive their events.

@@ -23,6 +23,7 @@
 #include "keymap.h"
 #include "log.h"
 #include "process.h"
+#include "virtualpad.h"
 
 #include <cmath>
 #include <csignal>
@@ -62,6 +63,8 @@ void checkEqual(const std::string &actual, const std::string &expected, int line
 #define CHECK(condition) check(condition, #condition, __LINE__)
 #define EXPECT(actual, expected) checkEqual(actual, expected, __LINE__)
 
+class FakePad;
+
 /** Records keys as "+30 -30" and sums up the movement. */
 class FakeOutput : public Output
 {
@@ -82,6 +85,7 @@ class FakeOutput : public Output
             positionY = *y;
     }
     void execute(const std::string &, const std::string &arguments) override { add("run:" + arguments); }
+    std::unique_ptr<VirtualPad> createPad() override;
 
     std::string take()
     {
@@ -94,11 +98,47 @@ class FakeOutput : public Output
     int movedY = 0;
     double positionX = -9.0;
     double positionY = -9.0;
+    /** Virtual controller or nullptr */
+    FakePad *pad = nullptr;
 
   private:
     void add(const std::string &event) { m_events += (m_events.empty() ? "" : " ") + event; }
     std::string m_events;
 };
+
+/** Records the current state */
+class FakePad : public VirtualPad
+{
+  public:
+    explicit FakePad(FakeOutput &output)
+        : m_output(output)
+    {
+        m_output.pad = this;
+    }
+    ~FakePad() override { m_output.pad = nullptr; }
+
+    void send(const PadState &newState) override
+    {
+        for (std::size_t i = 0; i < PadButtonCount; i++)
+            presses += newState.buttons[i] && !state.buttons[i];
+        state = newState;
+    }
+    void poll(Millis) override {}
+    Rumble rumble(Millis now) const override { return mixer.level(now); }
+    Millis deadline(Millis now) const override { return mixer.deadline(now); }
+    int descriptor() const override { return -1; }
+    const std::string &devicePath() const override { return m_path; }
+
+    PadState state;
+    RumbleMixer mixer;
+    int presses = 0;
+
+  private:
+    FakeOutput &m_output;
+    std::string m_path;
+};
+
+std::unique_ptr<VirtualPad> FakeOutput::createPad() { return std::make_unique<FakePad>(*this); }
 
 std::string writeProfile(const std::string &content, const std::string &name = "test.amgp")
 {
@@ -1030,6 +1070,177 @@ void testGptkFiles()
     EXPECT(rig.tap(PadA), C_DOWN + " " + C_UP);
 }
 
+void testPadLayouts()
+{
+    // Everything is passed on except for the changed inputs
+    GptkRig rig("[controls]\noverlay = xbox\na = xbox_b\nx = space\nl1 = xbox_l2\nr2 = xbox_y\nhotkey = hold_state hk\n"
+                "[controls:hk]\noverlay = parent\nright_analog = mouse_movement\ndpad = xbox_left_analog\n"
+                "left_analog = xbox_dpad\ny = clear\n");
+    CHECK(rig.output.pad != nullptr);
+    const PadState &state = rig.output.pad->state;
+
+    rig.press(PadA);
+    CHECK(state.buttons[PadButtonB] && !state.buttons[PadButtonA]);
+    EXPECT(rig.tap(PadX), plus(KEY_SPACE) + " " + minus(KEY_SPACE));
+    CHECK(!state.buttons[PadButtonX]);
+    rig.press(PadL1);
+    CHECK(state.axes[PadLeftTrigger] == PAD_TRIGGER_MAX && !state.buttons[PadButtonL1]);
+    rig.release(PadL1);
+
+    // Triggers are analog, even below the threshold that is used for keys
+    rig.device->axis(4, 1000);
+    rig.device->axis(5, 20000);
+    rig.device->flush();
+    CHECK(state.axes[PadLeftTrigger] == 7 && state.axes[PadRightTrigger] == 0 && state.buttons[PadButtonY]);
+    rig.device->axis(4, 32767);
+    rig.device->axis(5, -32768);
+    rig.device->flush();
+    CHECK(state.axes[PadLeftTrigger] == PAD_TRIGGER_MAX && !state.buttons[PadButtonY]);
+    rig.device->axis(4, 0);
+
+    rig.stick(-32768, 1234);
+    rig.stick(5, -6, 2);
+    CHECK(state.axes[PadLeftX] == -32768 && state.axes[PadLeftY] == 1234);
+    CHECK(state.axes[PadRightX] == 5 && state.axes[PadRightY] == -6);
+
+    rig.press(PadLeft);
+    CHECK(state.axes[PadHatX] == -1);
+    rig.press(PadRight);
+    CHECK(state.axes[PadHatX] == 0);
+    rig.release(PadRight);
+    CHECK(state.axes[PadHatX] == -1);
+    rig.release(PadLeft);
+
+    rig.press(PadBack);
+    CHECK(state.buttons[PadButtonBack]); // the key of the overlay is still used
+    CHECK(state.axes[PadLeftX] == 0 && state.axes[PadHatX] == -1 && state.axes[PadRightX] == 0);
+    rig.stick(0, 0);
+    rig.press(PadUp);
+    CHECK(state.axes[PadLeftY] == -32767 && state.axes[PadHatY] == 0);
+    rig.press(PadY);
+    CHECK(!state.buttons[PadButtonY]);
+    rig.stick(32767, 0, 2);
+    rig.wait(20);
+    CHECK(rig.output.movedX > 0);
+    rig.release(PadBack);
+    CHECK(state.axes[PadRightX] == 32767);
+    // Even a very short press is visible
+    const int presses = rig.output.pad->presses;
+    rig.device->button(PadStart, true);
+    rig.device->button(PadStart, false);
+    CHECK(rig.output.pad->presses == presses + 1);
+
+    rig.device.reset();
+    CHECK(rig.output.pad == nullptr);
+    CHECK(loadGptkConfig(XBOX_PROFILE).usesPad);
+    // Existing files may already have a layout with this name
+    CHECK(!loadGptkConfig(writeProfile("[controls:xbox]\na = b\n[controls]\noverlay = xbox\n", "test.gptk")).usesPad);
+    CHECK(loadGptkConfig(writeProfile("a = xbox_a repeat\n", "test.gptk")).warnings.size() == 1);
+    CHECK(loadGptkConfig(writeProfile("a = xbox_dpad\nb = xbox_c\n", "test.gptk")).warnings.size() == 2);
+    CHECK(!loadGptkConfig(writeProfile("[controls]\na = b\n", "test.gptk")).usesPad);
+}
+
+void testRumble()
+{
+    RumbleMixer mixer;
+    mixer.play(3, 1, 0); // unknown effects are ignored
+    mixer.upload(0, {{40000, 1000}, 100, 50});
+    CHECK(mixer.level(0) == Rumble() && mixer.deadline(0) == NEVER);
+    mixer.play(0, 2, 1000);
+    CHECK(mixer.level(1049) == Rumble() && mixer.deadline(1000) == 1050);
+    CHECK((mixer.level(1050) == Rumble{40000, 1000}) && mixer.deadline(1050) == 1250);
+    CHECK(mixer.level(1250) == Rumble());
+
+    mixer.upload(1, {{40000, 0}, 0, 0});
+    mixer.play(1, 1, 2000);
+    CHECK((mixer.level(99999) == Rumble{40000, 0}));
+    mixer.play(0, 1, 2000);
+    CHECK((mixer.level(2060) == Rumble{65535, 1000}));
+    mixer.upload(1, {{100, 0}, 0, 0}); // changes the running effect
+    CHECK((mixer.level(3000) == Rumble{100, 0}));
+    mixer.setGain(0);
+    CHECK(mixer.level(3000) == Rumble());
+    mixer.setGain(65535);
+    mixer.play(1, 0, 3000);
+    CHECK(mixer.level(3000) == Rumble());
+    mixer.play(1, 1, 3000);
+    mixer.erase(1);
+    CHECK(mixer.level(3000) == Rumble());
+}
+
+void testWaitForInput()
+{
+    int descriptors[2];
+    CHECK(::pipe(descriptors) == 0);
+    CHECK(!waitForInput({descriptors[0]}, 1));
+    CHECK(!waitForInput({}, 1));
+    CHECK(::write(descriptors[1], "x", 1) == 1);
+    CHECK(waitForInput({descriptors[0]}, 10000));
+    ::close(descriptors[0]);
+    ::close(descriptors[1]);
+}
+
+/** Two controllers have separate virtual controllers which disappear together with the real ones */
+void testSdlPads()
+{
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+    Options options;
+    options.assignments.push_back({XBOX_PROFILE, ""});
+    FakeOutput output;
+    setLogLevel(LogLevel::None); // virtual joysticks can not be hidden
+    App app(options, output);
+    Millis now = 0;
+    app.update(now);
+
+    SDL_VirtualJoystickDesc description = {};
+    description.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
+    description.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
+    description.naxes = SDL_CONTROLLER_AXIS_MAX;
+    description.nbuttons = SDL_CONTROLLER_BUTTON_MAX;
+    static Rumble received;
+    description.Rumble = [](void *, Uint16 strong, Uint16 weak) {
+        received = {strong, weak};
+        return 0;
+    };
+    const int first = SDL_JoystickAttachVirtualEx(&description);
+    app.update(++now);
+    FakePad *firstPad = output.pad;
+    CHECK(firstPad != nullptr);
+    const int second = SDL_JoystickAttachVirtualEx(&description);
+    app.update(++now);
+    CHECK(app.deviceCount() == 2 && output.pad != firstPad);
+
+    SDL_Joystick *joystick = SDL_JoystickOpen(first);
+    SDL_JoystickSetVirtualButton(joystick, SDL_CONTROLLER_BUTTON_A, 1);
+    app.update(++now);
+    CHECK(firstPad->state.buttons[PadButtonA] && !output.pad->state.buttons[PadButtonA]);
+
+    firstPad->mixer.upload(0, {{300, 200}, 0, 0});
+    firstPad->mixer.play(0, 1, now);
+    app.update(++now);
+    CHECK((received == Rumble{300, 200}));
+    received = Rumble();
+    firstPad->mixer.play(0, 0, now);
+    app.update(++now);
+    CHECK(received == Rumble());
+    SDL_JoystickClose(joystick);
+
+    // Real Xbox controllers are not confused with virtual ones
+    description.vendor_id = PAD_VENDOR;
+    description.product_id = PAD_PRODUCT;
+    const int xbox = SDL_JoystickAttachVirtualEx(&description);
+    app.update(++now);
+    CHECK(app.deviceCount() == 3);
+    SDL_JoystickDetachVirtual(xbox);
+    app.update(++now);
+
+    SDL_JoystickDetachVirtual(second);
+    app.update(++now);
+    CHECK(app.deviceCount() == 1);
+    setLogLevel(LogLevel::Error);
+#endif
+}
+
 void testOpenDescriptors()
 {
     const std::string path = writeProfile("", "event1");
@@ -1173,6 +1384,10 @@ int main()
                                                                                TEST(testGptkMouse),
                                                                                TEST(testGptkText),
                                                                                TEST(testGptkFiles),
+                                                                               TEST(testPadLayouts),
+                                                                               TEST(testRumble),
+                                                                               TEST(testWaitForInput),
+                                                                               TEST(testSdlPads),
                                                                                TEST(testOpenDescriptors),
                                                                                TEST(testReleaseOnExit),
                                                                                TEST(testSdl)};

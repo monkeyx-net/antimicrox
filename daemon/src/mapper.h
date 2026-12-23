@@ -17,6 +17,7 @@
 #pragma once
 
 #include "context.h"
+#include "virtualpad.h"
 
 #include <string>
 
@@ -44,6 +45,9 @@ class Mapper
     virtual int currentSet() const = 0;
     /** @returns path of the profile that has to replace the current one or an empty string */
     virtual std::string takeProfileRequest() = 0;
+
+    /** @returns virtual controller that is used for the output or nullptr */
+    virtual const VirtualPad *pad() const { return nullptr; }
 };
 
 } // namespace amx

@@ -21,6 +21,7 @@
 #include "mapper.h"
 
 #include <array>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -51,6 +52,7 @@ class GptkDevice : public Mapper
     const std::string &path() const override { return m_config.path; }
     int currentSet() const override { return 0; }
     std::string takeProfileRequest() override { return std::string(); }
+    const VirtualPad *pad() const override { return m_pad.get(); }
 
   private:
     struct HeldState
@@ -79,6 +81,9 @@ class GptkDevice : public Mapper
     std::vector<const GptkState *> activeStates() const;
 
     void updateStick(int group);
+    void updatePad();
+    /** @returns binding that would be used if the input was pressed now */
+    const GptkBinding *peek(int input) const;
     Vector applyDeadZone(int x, int y) const;
     Vector movement() const;
     /** @returns true if a stick requests a position of the mouse */
@@ -105,7 +110,10 @@ class GptkDevice : public Mapper
     std::array<Millis, GptkInputCount> m_repeats;
 
     std::array<int, 4> m_sticks = {};
-    std::array<GptkMouse, 3> m_mouse;
+    /** Position of L2 and R2 */
+    std::array<int, 2> m_triggers = {};
+    std::array<GptkMotion, 3> m_motion;
+    std::unique_ptr<VirtualPad> m_pad;
     int m_wheelAmount = 1;
     Millis m_nextMove = NEVER;
     double m_lastX = 0.0;
